@@ -756,7 +756,7 @@ Updates some keys of a session in one statement, without reading it:
    WHERE id = ?
 
 Keys with a defined value are set (a top-level key is replaced as a whole),
-keys with C<undef> are deleted. The other keys keep the value the database
+keys with C<undef> are deleted: this method can't store a JSON C<null>. The other keys keep the value the database
 holds, also when another process changed them after the caller read the
 session: a tie followed by an untie would write back the whole session read
 at tie. The same key changed by two processes keeps the last value written.

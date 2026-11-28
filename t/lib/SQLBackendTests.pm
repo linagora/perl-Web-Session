@@ -1615,7 +1615,6 @@ EOS
         );
     }
 
-    # Table name in upper case: it must reach the table created without quotes
     # updateKeys(): keys set or deleted in one statement, without reading
     # the session (backends that have it)
     if ( $class->can('updateKeys') ) {
@@ -1704,6 +1703,7 @@ EOS
         );
     }
 
+    # Table name in upper case: it must reach the table created without quotes
     if ( $o{tableCase} ) {
         $group->(
             tableCase => sub {

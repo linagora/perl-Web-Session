@@ -107,11 +107,24 @@ my $dbh;
             "$desc: dies" );
     }
     is( scalar @{ $dbh->{done} }, 0, 'Nothing written on a bad argument' );
+
+    # Patroni inherits the method and its connection lookup
+  SKIP: {
+        skip 'Web::Session::Patroni needs DBD::Pg', 2
+          unless eval { require Web::Session::Patroni; 1 };
+        $dbh = FakeDbh->new( 'jsonb', 1 );
+        is( Web::Session::Patroni->updateKeys( $args, 'abc', { uid => 'x' } ),
+            1, 'Patroni: session updated' );
+        is( $dbh->{done}->[0]->[0],
+            q{UPDATE "sessions" SET a_session = }
+              . q{(a_session || ?::jsonb) - ?::text[] WHERE id = ?},
+            'Patroni: same statement' );
+    }
 }
 
 SKIP: {
-    skip 'Set PG_DSN to run the PostgreSQL tests', 1 unless ( $ENV{PG_DSN} );
-    skip 'DBD::Pg is needed', 1 unless ( eval { require DBD::Pg; 1 } );
+    skip 'Set PG_DSN to run the PostgreSQL tests', 9 unless ( $ENV{PG_DSN} );
+    skip 'DBD::Pg is needed', 9 unless ( eval { require DBD::Pg; 1 } );
     my $pg = DBI->connect( $ENV{PG_DSN}, $ENV{PG_USER}, $ENV{PG_PASSWORD},
         { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
     my $prefix = $ENV{ASB_TEST_TABLE_PREFIX} // 'asb_test_';
@@ -143,7 +156,11 @@ SKIP: {
         tie %s, $class, $id, $targs;
         is_deeply(
             {%s},
-            { _session_id => $id, uid => 'dwho', mail => "\x{e9}\@badwolf.org" },
+            {
+                _session_id => $id,
+                uid         => 'dwho',
+                mail        => "\x{e9}\@badwolf.org"
+            },
             "$type column: keys set, deleted and kept"
         );
         untie %s;
