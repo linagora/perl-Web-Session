@@ -374,7 +374,7 @@ sub update {
     # If it didn't, an UPDATE would match no row; an INSERT under the
     # current id would create a session under another id
     my $id = $self->{pending_insert}->{data}->{_session_id};
-    my $r  = $self->SUPER::insert(
+    $self->SUPER::insert(
         {
             %$session,
             data => { %{ $session->{data} }, _session_id => $id },
@@ -387,7 +387,7 @@ sub update {
     # is not rewritten (see _unchanged() in Store/DBI.pm)
     $self->_forgetPending;
     $self->_remember($session);
-    return $r;
+    return 1;
 }
 
 sub remove {

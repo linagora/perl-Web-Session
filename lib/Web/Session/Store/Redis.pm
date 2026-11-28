@@ -166,12 +166,7 @@ sub _set {
 sub _overwrite {
     my ( $self, $session ) = @_;
     return 1 if ( defined $self->_set( $session, 'XX' ) );
-    _warnDeleted( $session->{data}->{_session_id} );
     return 0;
-}
-
-sub _warnDeleted {
-    warn "Session '$_[0]' was deleted or expired, not stored again\n";
 }
 
 # With utimeOffset, the session and its index entries are written in one
@@ -298,12 +293,16 @@ sub insert {
     return 1;
 }
 
-# True if the session was stored
+# Dies if the session was deleted meanwhile: a wrapper that caches it (such
+# as the local cache of Lemonldap::NG) must not keep it
 sub update {
     my ( $self, $session ) = @_;
     delete $session->{ +STATUS };
     $session->{ +STATUS } = $self->_update($session);
-    return $session->{ +STATUS } eq 'deleted' ? 0 : 1;
+    die "Session '$session->{data}->{_session_id}' was deleted or expired, "
+      . "not stored again\n"
+      if ( $session->{ +STATUS } eq 'deleted' );
+    return 1;
 }
 
 # Returns the status of the update, see "DESCRIPTION"
@@ -403,10 +402,7 @@ sub _writeMerged {
             $session->{ +READ } = $session->{serialized};
             return ( $merged ? 'merged' : 'written', $expected );
         }
-        if ( $res eq 'deleted' ) {
-            _warnDeleted($id);
-            return ('deleted');
-        }
+        return ('deleted') if ( $res eq 'deleted' );
         next if ( $res eq 'aborted' );
         if ( $res eq 'refused' ) {
             _warnUnchecked($cur);
@@ -486,10 +482,7 @@ sub _updateHashIndex {
             _decodeOld( $session, $cur ), 1 )
           // die "[exec] unexpected reply\n";
     }
-    unless ($done) {
-        _warnDeleted($id);
-        return 'deleted';
-    }
+    return 'deleted' unless ($done);
     $session->{ +READ } = $session->{serialized};
     return $status;
 }
@@ -757,7 +750,8 @@ writes it too: the last write wins;
 The expiration given by C<utimeOffset> is computed from the merged session.
 After 5 tries, the session is overwritten with the last merge and a warning
 is printed. A session deleted (logout, revocation, purge) or expired since it
-was tied is not written back nor indexed again; a warning is printed instead.
+was tied is not written back nor indexed again: C<update()> dies instead (see
+below).
 
 If neither C<EVAL> nor C<WATCH>/C<MULTI> is allowed (C<NOPERM>, command
 unknown or not supported by a proxy), a warning is printed once per process
@@ -771,8 +765,9 @@ The version read is known only when the session was read with the
 C<unserialize> of L<Web::Session::Redis>; otherwise the update overwrites the
 session if it still exists (C<SET ... XX>).
 
-C<update()> returns true if the session was stored, false otherwise, and
-records the outcome in C<< $session->{web_session_redis_update} >>:
+C<update()> returns true if the session was stored and dies if it was
+deleted or expired meanwhile. It records the outcome in
+C<< $session->{web_session_redis_update} >>:
 
 =over
 
@@ -785,19 +780,23 @@ since it was read;
 read unknown, check refused by Redis, too many concurrent updates or merge
 impossible): a concurrent update may have been lost;
 
-=item * C<deleted>: the session was deleted or expired, it was not stored.
+=item * C<deleted>: the session was deleted or expired, it was not stored
+(C<update()> died).
 
 =back
 
 C<< $session->{serialized} >> then holds the version stored, merged if
 needed.
 
-A wrapper that caches the session before calling C<update()>, such as the
-local cache of Lemonldap::NG, keeps in its cache, until the cache entry
-expires, a session deleted meanwhile (not stored again, but still served by
-this node from its cache) or the version before the merge. To avoid it, a
-wrapper should cache C<< $session->{serialized} >> after C<update()>, and
-only if it returned true.
+At untie, Apache::Session saves the session from C<DESTROY>, which loses the
+error (as it loses a database error): call C<< tied(%session)->save >> before
+C<untie> to get it. A wrapper that caches the session before
+calling C<update()>, such as the local cache of Lemonldap::NG, keeps in its
+cache, until the cache entry expires, a session deleted meanwhile (not stored
+again, but still served by this node from its cache) or the version before
+the merge. To avoid it, a wrapper should cache C<< $session->{serialized} >>
+after C<update()>, and remove its entry if C<update()> dies, as for a
+database error: it doesn't need to know this store.
 
 =head1 OPTIONS
 

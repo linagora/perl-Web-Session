@@ -79,13 +79,16 @@ foreach my $case (
     untie %b;
     ok( !$r->exists($id), "$name: session deleted by B" );
     @warnings = ();
-    tied(%a)->save;
+    ok( !eval { tied(%a)->save; 1 }, "$name: save() dies" );
+    like( $@, qr/\Q$id\E' was deleted or expired/, "$name: error" );
     is( tied(%a)->{web_session_redis_update}, 'deleted', "$name: status" );
-    untie %a;
+
+    # Still modified: untie tries again, Apache::Session's DESTROY loses the
+    # error
+    ok( eval { untie %a; 1 }, "$name: untie doesn't die" );
     ok( !$r->exists($id), "$name: session not written back by A" );
     is( $isIndexed->($id), 0, "$name: not indexed again" )
       if $indexed;
-    is( scalar( grep { /\Q$id\E/ } @warnings ), 1, "$name: warning" );
 
     # Expired (or deleted directly) while tied
     $id = newSession( $args, uid => 'dwho', _utime => time );

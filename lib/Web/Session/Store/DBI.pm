@@ -131,7 +131,7 @@ sub update {
     # Indexed columns are computed from the session data only: same data,
     # same columns (unless Index lists a column added since the row was
     # written: see RewriteUnchanged)
-    return if ( _unchanged( $self, $session ) );
+    return 1 if ( _unchanged( $self, $session ) );
 
     $self->connection($session);
 
@@ -163,7 +163,29 @@ sub update {
     $self->{update_sth}->execute;
 
     $self->{update_sth}->finish;
+    _checkStored( $self, $session );
     _remember( $self, $session );
+    return 1;
+}
+
+# Dies if the UPDATE just run matched no row: the session was deleted (logout,
+# purge...) since it was read, and it is not written back. A wrapper that
+# caches sessions must not keep it, and a die is the only error that every
+# store reports. Some MySQL and MariaDB connections count the rows changed,
+# not the rows found: the row is looked up before concluding
+sub _checkStored {
+    my ( $self, $session ) = @_;
+    my $rows = $self->{update_sth}->rows;
+    return unless ( defined $rows and $rows == 0 );
+    my $id  = $session->{data}->{_session_id};
+    my $sth = $self->{dbh}->prepare_cached( 'SELECT 1 FROM '
+          . _quoteTable( $self, $self->{table_name} )
+          . ' WHERE id = ?' );
+    $sth->execute($id);
+    my $found = $sth->fetchrow_arrayref;
+    $sth->finish;
+    die "Session '$id' was deleted or expired, not stored again\n"
+      unless ($found);
 }
 
 # Unchanged sessions are not rewritten

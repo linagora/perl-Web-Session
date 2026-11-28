@@ -221,6 +221,46 @@ sub run_tests {
         }
     );
 
+    # A session deleted while it is tied is not written back: update() dies,
+    # so that a wrapper that caches sessions doesn't keep it. It returns true
+    # when the session is written or unchanged
+    $group->(
+        deletedWhileTied => sub {
+            my $id = $newSession->( uid => 'dwho' );
+            my $stored = sub {
+                return $dbh->selectrow_array(
+                    "SELECT 1 FROM $table WHERE id = ?",
+                    undef, $id );
+            };
+            my ( %a, %b );
+            tie %a, $class, $id, $args;
+            tie %b, $class, $id, $args;
+            tied(%b)->delete;
+            untie %b;
+            $a{color} = 'blue';
+            ok( !eval { tied(%a)->save; 1 }, 'Deleted while tied: save() dies' );
+            like(
+                $@,
+                qr/'\Q$id\E' was deleted or expired/,
+                'Deleted while tied: error names the session'
+            );
+            ok( eval { untie %a; 1 }, "Deleted while tied: untie doesn't die" );
+            ok( !$stored->(), 'Deleted while tied: not written back' );
+
+            $id = $newSession->( uid => 'dwho' );
+            tie %a, $class, $id, $args;
+            my $obj = tied(%a);
+            is( $obj->{object_store}->update($obj),
+                1, 'update() of an unchanged session returns true' );
+            $a{color} = 'red';
+            $obj->{serialize}->($obj);
+            is( $obj->{object_store}->update($obj),
+                1, 'update() of a changed session returns true' );
+            untie %a;
+            ok( $stored->(), 'Changed session still stored' );
+        }
+    );
+
     # New session with an id given by the caller (Lemonldap::NG's setId)
     # that is already used, and new session still tied at the end of the
     # program
