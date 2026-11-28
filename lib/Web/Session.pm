@@ -209,8 +209,8 @@ Redis: see L<Web::Session::Store::Redis>.
 
 =back
 
-Otherwise C<update()> returns true, also when it skips an unchanged session.
-LDAP already died (C<LDAP error 32>, no such object). File writes to the file
+Otherwise, with these SQL backends and Redis, C<update()> returns true, also
+when it skips an unchanged session. LDAP already died (C<LDAP error 32>, no such object). File writes to the file
 it opened at tie: a deleted file is not created again, but nothing is
 reported.
 

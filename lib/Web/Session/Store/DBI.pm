@@ -162,8 +162,10 @@ sub update {
 
     $self->{update_sth}->execute;
 
+    # DBI doesn't guarantee rows() after finish()
+    my $rows = $self->{update_sth}->rows;
     $self->{update_sth}->finish;
-    _checkStored( $self, $session );
+    $self->_checkStored( $session, $rows );
     _remember( $self, $session );
     return 1;
 }
@@ -172,13 +174,16 @@ sub update {
 # purge...) since it was read, and it is not written back. A wrapper that
 # caches sessions must not keep it, and a die is the only error that every
 # store reports. Some MySQL and MariaDB connections count the rows changed,
-# not the rows found: the row is looked up before concluding
+# not the rows found: the row is looked up before concluding. $rows defaults
+# to rows() of the UPDATE (Patroni and MariaDBJSON, whose UPDATE is run, and
+# finished, by Apache::Session: DBD::Pg, DBD::mysql and DBD::MariaDB still
+# return it)
 sub _checkStored {
-    my ( $self, $session ) = @_;
-    my $rows = $self->{update_sth}->rows;
+    my ( $self, $session, $rows ) = @_;
+    $rows //= $self->{update_sth}->rows;
     return unless ( defined $rows and $rows == 0 );
     my $id  = $session->{data}->{_session_id};
-    my $sth = $self->{dbh}->prepare_cached( 'SELECT 1 FROM '
+    my $sth = $self->{dbh}->prepare_cached( 'SELECT id FROM '
           . _quoteTable( $self, $self->{table_name} )
           . ' WHERE id = ?' );
     $sth->execute($id);
