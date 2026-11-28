@@ -12,6 +12,9 @@ Unreleased
       update() die, so that a wrapper that caches sessions doesn't keep it;
       update() returns true otherwise, also for an unchanged session (see
       "SESSIONS DELETED WHILE THEY ARE TIED" in Web::Session)
+    - PgJSON and Patroni: new updateKeys() class method, sets or deletes some
+      keys of a session in one statement, without reading it, see
+      Web::Session::PgJSON
 
 1.0.0 (Web::Session, fork of Apache::Session::Browseable 1.4.0)
     - Fork of Apache::Session::Browseable, renamed Web::Session
