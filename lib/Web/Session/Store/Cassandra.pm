@@ -51,6 +51,11 @@ sub connection {
     $self->{disconnect} = 1;
 }
 
+# A CQL UPDATE is an upsert: the row exists after it, also when the session
+# was deleted meanwhile. And DBD::Cassandra counts the rows returned, 0 for an
+# UPDATE: there is nothing to check
+sub _checkStored { }
+
 sub materialize {
     my $self    = shift;
     my $session = shift;

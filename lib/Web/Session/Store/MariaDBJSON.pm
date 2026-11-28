@@ -67,9 +67,11 @@ sub connection {
 # computed from a_session: unchanged too
 sub update {
     my ( $self, $session ) = @_;
-    return if ( Web::Session::Store::DBI::_unchanged( $self, $session ) );
+    return 1 if ( Web::Session::Store::DBI::_unchanged( $self, $session ) );
     $self->SUPER::update($session);
+    Web::Session::Store::DBI::_checkStored( $self, $session );
     Web::Session::Store::DBI::_remember( $self, $session );
+    return 1;
 }
 
 sub materialize {

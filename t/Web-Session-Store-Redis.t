@@ -46,9 +46,10 @@ sub run {
             $_[0]->{data} = { _session_id => 'id1', uid => 'rtyler' };
         },
     };
-    my $ret = $store->update($session);
+    my $ret = eval { $store->update($session) };
+    my $err = $@;
     return ( $store->{cache}->{calls}, $unserialized, \@warnings, $session,
-        $ret );
+        $ret, $err );
 }
 
 my $STATUS = Web::Session::Store::Redis::STATUS();
@@ -102,21 +103,21 @@ foreach my $case (
   )
 {
     my ( $name, $index, $extra, %res ) = @$case;
-    ( $calls, $unser, $warn, $stored, $ret ) =
+    my $err;
+    ( $calls, $unser, $warn, $stored, $ret, $err ) =
       run( $index, $extra, %res, set => undef );
-    is( $ret, 0, "Deleted session, $name: update() returns false" );
+    like(
+        $err,
+        qr/'id1' was deleted or expired/,
+        "Deleted session, $name: update() dies, naming the session"
+    );
     is( $stored->{$STATUS}, 'deleted', "Deleted session, $name: status" );
     my @set = grep { $_->[0] eq 'set' } @$calls;
     is( scalar(@set), 1, "Deleted session, $name: one SET" );
     is( $set[0]->[-1], 'XX', "Deleted session, $name: SET XX" );
     is_deeply( [ grep { $_->[0] =~ /^s(?:add|rem)$/ } @$calls ],
         [], "Deleted session, $name: index sets untouched" );
-    is( scalar(@$warn), 1, "Deleted session, $name: one warning" );
-    like(
-        $warn->[0] // '',
-        qr/'id1' was deleted or expired/,
-        "Deleted session, $name: warning names the session"
-    );
+    is_deeply( $warn, [], "Deleted session, $name: no warning" );
 }
 
 # utimeOffset: expiration computed from _utime
@@ -222,7 +223,9 @@ sub tx {
         args        => { Index => 'uid', utimeOffset => 60, %args },
         unserialize => sub { $_[0]->{data} = $old },
     };
-    my $ret = $store->$method($session);
+    my $ret = eval { $store->$method($session) };
+    my $err = $@;
+    die $err if ( $err and !$MockTx::catch );
     my @calls =
       grep { $_->[0] !~ /^(?:get|watch)\z/ } @{ $store->{cache}->{calls} };
 
@@ -232,7 +235,7 @@ sub tx {
         if ( $_->[0] eq 'set' and @$_ > 3 ) { push @ttl, splice( @$_, 4 ) }
         if ( $_->[0] eq 'hexpire' ) { push @ttl, splice( @$_, 2, 1, 'TTL' ) }
     }
-    return ( \@calls, \@ttl, $session, $ret );
+    return ( \@calls, \@ttl, $session, $ret, $err );
 }
 
 {
@@ -299,8 +302,11 @@ sub tx {
         my @warnings;
         local $SIG{__WARN__} = sub { push @warnings, @_ };
         local $MockTx::execReply = [ [undef], ( [1] ) x 3 ];
-        ( $calls, $ttl, $session, $ret ) = tx( 'update', $same, $same );
-        is( $ret, 0, 'SET XX refused: update() returns false' );
+        local $MockTx::catch = 1;
+        my $err;
+        ( $calls, $ttl, $session, $ret, $err ) = tx( 'update', $same, $same );
+        like( $err, qr/'id1' was deleted or expired/,
+            'SET XX refused: update() dies' );
         is( $session->{$STATUS}, 'deleted', 'SET XX refused: status' );
         is_deeply(
             [ map { join ' ', grep { defined } @$_[ 0, 1 ] } @$calls ],
@@ -312,9 +318,7 @@ sub tx {
             ],
             'SET XX refused: added index entry removed'
         );
-        is( scalar(@warnings), 1, 'SET XX refused: warning' );
-        like( $warnings[0], qr/'id1' was deleted or expired/,
-            'SET XX refused: message' );
+        is_deeply( \@warnings, [], 'SET XX refused: no warning' );
     }
 
     local $MockTx::queueErr{hexpire} =
@@ -633,11 +637,12 @@ is( $calls->[1]->[4], $cur, 'Conflict: current version expected' );
 is( $calls->[1]->[5], ser( $session->{data} ), 'Conflict: merge sent' );
 is_deeply( $warn, [], 'Conflict: no warning' );
 
-( $calls, $session, $warn ) =
+my $derr;
+( $calls, $session, $warn, undef, $derr ) =
   runCas( 'uid', undef, { uid => 'dwho' }, eval => sub { ['deleted'] } );
 is_deeply( [ map { $_->[0] } @$calls ], ['eval'], 'Deleted: no write' );
-is( scalar(@$warn), 1, 'Deleted: one warning' );
-like( $warn->[0], qr/'id1' was deleted or expired/, 'Deleted: warning' );
+is_deeply( $warn, [], 'Deleted: no warning' );
+like( $derr, qr/'id1' was deleted or expired/, 'Deleted: update() dies' );
 
 ( $calls, $session, $warn ) = runCas(
     'uid', undef,
@@ -697,7 +702,7 @@ is_deeply(
 );
 is( $session->{data}->{x}, 'y', 'Without Lua: merged' );
 
-( $calls, $session, $warn ) = runCas(
+( $calls, $session, $warn, $stderr, $err ) = runCas(
     'uid', undef,
     { uid => 'dwho' },
     eval => $noLua,
@@ -708,9 +713,9 @@ is_deeply(
     [qw(eval watch get unwatch)],
     'Without Lua: deleted session not written'
 );
-is( scalar(@$warn), 1, 'Without Lua: deleted, warning' );
+like( $err, qr/was deleted or expired/, 'Without Lua: deleted, dies' );
 
-( $calls, $session, $warn ) = runCas(
+( $calls, $session, $warn, $stderr, $err ) = runCas(
     'uid', undef,
     { uid => 'dwho' },
     eval => $noLua,
@@ -719,7 +724,7 @@ is( scalar(@$warn), 1, 'Without Lua: deleted, warning' );
 );
 is_deeply( [ map { $_->[0] } @$calls ],
     [qw(eval watch get multi set exec)], 'Without Lua: SET XX nil' );
-is( scalar(@$warn), 1, 'Without Lua: SET XX nil, warning' );
+like( $err, qr/was deleted or expired/, 'Without Lua: SET XX nil, dies' );
 
 ( $calls, $session, $warn, $stderr, $err ) = runCas(
     'uid', undef,
@@ -751,7 +756,12 @@ foreach my $case (
     my ( $c, $s, $w, $e, $er, $ret ) =
       runCas( 'uid', undef, { a => 2 }, %res );
     is( $s->{$STATUS}, $status, "Status $status" );
-    is( $ret, ( $status eq 'deleted' ? 0 : 1 ), "Status $status: returned" );
+    if ( $status eq 'deleted' ) {
+        like( $er, qr/was deleted or expired/, "Status $status: died" );
+    }
+    else {
+        is( $ret, 1, "Status $status: returned" );
+    }
     next if ( $status eq 'deleted' );
     my ($write) = grep { $_->[0] =~ /^(?:eval|set)\z/ } reverse @$c;
     is( ( $write->[0] eq 'eval' ? $write->[5] : $write->[2] ),
@@ -807,7 +817,8 @@ is( $session->{$STATUS}, 'overwritten', 'MULTI refused: status' );
     watch => sub { die "[watch] ERR unknown command 'watch'\n" },
     set   => undef,
 );
-is( $ret, 0, 'WATCH unknown, session deleted: not stored' );
+like( $err, qr/was deleted or expired/,
+    'WATCH unknown, session deleted: dies' );
 is_deeply( [ grep { $_->[0] =~ /^s(?:add|rem)\z/ } @$calls ],
     [], 'WATCH unknown, session deleted: index untouched' );
 
@@ -999,13 +1010,12 @@ is( $session->{data}->{x}, 'y', 'Index hashes, EXEC aborted: merge written' );
 
 ( $calls, $session, $warn, $err, $ret ) =
   runHash( { uid => 'dwho' }, [undef] );
-is( $ret,                0,         'Index hashes, deleted: not stored' );
+like( $err, qr/'id1' was deleted or expired/,
+    'Index hashes, deleted: update() dies' );
 is( $session->{$STATUS}, 'deleted', 'Index hashes, deleted: status' );
 is_deeply( names($calls), [ 'watch id1', 'get', 'unwatch' ],
     'Index hashes, deleted: no write, no index command' );
-is( scalar(@$warn), 1, 'Index hashes, deleted: one warning' );
-like( $warn->[0], qr/'id1' was deleted or expired/,
-    'Index hashes, deleted: message' );
+is_deeply( $warn, [], 'Index hashes, deleted: no warning' );
 
 ( $calls, $session, $warn ) = runHash(
     { a => 2 },

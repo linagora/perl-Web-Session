@@ -7,7 +7,11 @@ Unreleased
     - Security: Redis: concurrent updates of a session are merged key by key
       instead of losing one of them, and a session or token deleted (logout,
       revocation, purge) while another request was updating it is no longer
-      written back (see Web::Session::Store::Redis)
+      written back: update() dies (see Web::Session::Store::Redis)
+    - SQL backends: a session deleted or expired while it was tied makes
+      update() die, so that a wrapper that caches sessions doesn't keep it;
+      update() returns true otherwise, also for an unchanged session (see
+      "SESSIONS DELETED WHILE THEY ARE TIED" in Web::Session)
 
 1.0.0 (Web::Session, fork of Apache::Session::Browseable 1.4.0)
     - Fork of Apache::Session::Browseable, renamed Web::Session

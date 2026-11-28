@@ -173,10 +173,11 @@ sub cases {
     tied(%b)->delete;
     untie %b;
     @warnings = ();
+    ok( !eval { tied(%a)->save; 1 }, "$name: save() dies" );
+    like( $@, qr/\Q$id\E' was deleted or expired/, "$name: error" );
     untie %a;
     ok( !$r->exists($id), "$name: deleted session not written back" );
     is( indexed( 'dwho', $id ), 0, "$name: not indexed again" );
-    is( scalar( grep { /\Q$id\E/ } @warnings ), 1, "$name: warning" );
 
     # Deleted by B after a conflict with C
     $id = newSession( $args, uid => 'dwho' );
@@ -352,11 +353,11 @@ SKIP: {
     $a{color} = 'green';
     tied(%b)->delete;
     untie %b;
-    @warnings = ();
+    ok( !eval { tied(%a)->save; 1 }, 'Index hashes: save() dies' );
+    like( $@, qr/\Q$id\E' was deleted or expired/, 'Index hashes: error' );
     untie %a;
     ok( !$r->exists($id), 'Index hashes: deleted session not written back' );
     ok( !$r->exists('hidx:uid_dwho'), 'Index hashes: no index entry' );
-    is( scalar( grep { /\Q$id\E/ } @warnings ), 1, 'Index hashes: warning' );
     $r->flushdb;
 }
 
