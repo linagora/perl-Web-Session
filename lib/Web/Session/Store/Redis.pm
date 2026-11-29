@@ -3,7 +3,7 @@ package Web::Session::Store::Redis;
 use strict;
 use JSON;
 
-our $VERSION = '1.0.0';
+our $VERSION = '1.1.0';
 
 # Key of the session object holding the result of update(), see "DESCRIPTION"
 use constant STATUS => 'web_session_redis_update';
