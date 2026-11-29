@@ -9,7 +9,7 @@ use Apache::Session::Lock::Null;
 use Web::Session::Serialize::JSON;
 use Web::Session::_common;
 
-our $VERSION = '1.0.0';
+our $VERSION = '1.1.0';
 our @ISA     = qw(Apache::Session);
 
 sub populate {
