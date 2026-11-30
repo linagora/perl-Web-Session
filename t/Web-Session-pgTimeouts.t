@@ -55,23 +55,31 @@ SKIP: {
         'Support of tcp_user_timeout checked without a server' );
 }
 
+# Connections opened to the server of PG_DSN carry the options (or the
+# values of PG_DSN): handles of the class methods and of the pool. No table
+# needed
 SKIP: {
-    skip 'PG_DSN is not set', 2 unless ( $ENV{PG_DSN} );
+    skip 'PG_DSN is not set', 4 unless ( $ENV{PG_DSN} );
     require Web::Session::PgJSON;
     my $args = {
         DataSource => $ENV{PG_DSN},
         UserName   => $ENV{PG_USER},
         Password   => $ENV{PG_PASSWORD},
     };
-    foreach my $pool ( 1, 0 ) {
-        my %h;
-        tie %h, 'Web::Session::PgJSON', undef,
-          { %$args, ( $pool ? () : ( KeepConnections => 0 ) ) };
-        like( tied(%h)->{object_store}->{dbh}->{Name},
-            qr/connect_timeout=5/,
-            ( $pool ? 'Pool' : 'Without pool' ) . ': timeouts used' );
-        tied(%h)->delete;
-        untie %h;
+    ( my $expected = Web::Session::_common::_pgDataSource( $ENV{PG_DSN} ) ) =~
+      s/^dbi:Pg://i;
+    my %dbh;
+    eval {
+        $dbh{'class methods'} =
+          Web::Session::PgJSON->_classDbh( { %$args, KeepConnections => 0 } );
+        $dbh{pool} = Web::Session::Store::Postgres->_lend($args)->{dbh};
+        1;
+    } or diag $@;
+    foreach my $k ( 'class methods', 'pool' ) {
+        my $name = $dbh{$k} ? $dbh{$k}->{Name} : '';
+        is( $name, $expected, "$k: options of the DataSource" );
+        my $n = () = $name =~ /connect_timeout\s*=/gi;
+        is( $n, 1, "$k: connect_timeout given once" );
     }
 }
 

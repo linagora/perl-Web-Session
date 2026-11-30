@@ -76,7 +76,8 @@ sub _pingNext {
 # Options added to the DataSource of a PostgreSQL connection that doesn't set
 # them (see "TIMEOUTS" in Web::Session): without them, a request waits for the
 # TCP timeout of the system (about 15 minutes) when the server stops
-# answering, a network failure or a frozen primary for example
+# answering, a network failure or a frozen primary for example. The mocked
+# tests that compare DataSources empty this hash
 our %PG_TIMEOUTS = ( connect_timeout => 5, tcp_user_timeout => 10_000 );
 
 sub _pgDataSource {

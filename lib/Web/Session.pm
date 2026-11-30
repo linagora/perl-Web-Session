@@ -153,6 +153,10 @@ not added with an older libpq, which would refuse it.
 
 To use other values, set them in the C<DataSource>, for example
 C<dbi:Pg:dbname=sessions;host=db;connect_timeout=3;tcp_user_timeout=5000>.
+The C<DataSource> is only read as text: values set in a libpq service file
+(C<service=...>) are overridden by these options, and an option name
+appearing inside another value (a quoted C<dbname>, for example) prevents
+its addition.
 With L<Web::Session::Patroni>, the failed statement makes the store ask the
 Patroni API for the new primary and try again there.
 
