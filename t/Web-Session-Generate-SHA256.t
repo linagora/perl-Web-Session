@@ -40,7 +40,7 @@ like( newId( IDLength => 33 ), qr/^[0-9a-f]{33}$/, 'odd IDLength' );
     is_deeply( [ grep { !/^\./ } readdir $dh ], [], 'File: nothing written' );
 
   SKIP: {
-        skip 'DBD::SQLite not available', 2
+        skip 'DBD::SQLite not available', 3
           unless eval { require Web::Session::SQLite; require DBD::SQLite };
         my $dsn = "dbi:SQLite:dbname=$dir/sessions.db";
         DBI->connect( $dsn, '', '', { RaiseError => 1 } )
@@ -52,6 +52,7 @@ like( newId( IDLength => 33 ), qr/^[0-9a-f]{33}$/, 'odd IDLength' );
             },
             'SQLite: a new session can not be tied'
         );
+        like( $@, qr/no secure random source/, 'SQLite: error of generate()' );
         is(
             DBI->connect( $dsn, '', '', { RaiseError => 1 } )
               ->selectrow_array('SELECT COUNT(*) FROM sessions'),
