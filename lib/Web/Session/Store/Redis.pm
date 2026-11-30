@@ -564,8 +564,10 @@ sub _decodeOld {
 
 # Sessions aren't locked (see "DESCRIPTION"): a write is accepted only if Redis
 # still holds the version this process read, otherwise the caller's changes are
-# merged into the stored version and the write is tried again. Returns the
-# status of the update and the version replaced
+# merged into the stored version and the write is tried again. The index
+# entries of the version replaced are replaced by the Lua script (see $CAS).
+# Returns the status of the update, the version replaced and, if the script
+# replaced the index entries, a true value and the error of SADD (or undef)
 sub _writeMerged {
     my ( $self, $session, $id, $index ) = @_;
     my $expected = $session->{ +READ };

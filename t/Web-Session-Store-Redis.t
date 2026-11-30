@@ -1190,6 +1190,29 @@ is_deeply(
     [ [ 'id1', 'uid_rtyler' ], [ 'id1', 'uid_rtyler' ] ],
     'Conflict: index entries of the version replaced each time'
 );
+
+# The same with the script replacing the index entries: nothing else is
+# sent. Each try replaces the entries of the version it would replace (both
+# have uid rtyler here) by those of the merge (uid dwho)
+{
+    ( $calls, $session, $warn ) = runCas(
+        'uid', undef,
+        { uid => 'dwho', a => 2 },
+        eval => [ sub { [ 'conflict', $cur ] }, sub { [ 'written', 1 ] } ]
+    );
+    is_deeply( [ map { $_->[0] } @$calls ],
+        [qw(eval eval)], 'Conflict, Lua index: no other command' );
+    is( $session->{data}->{uid}, 'dwho', 'Conflict, Lua index: merged' );
+    is_deeply(
+        [ map { [ @{ evalArgs($_) }{qw(keys nrem)} ] } @$calls ],
+        [
+            [ [ 'id1', 'uid_rtyler', 'uid_dwho' ], 1 ],
+            [ [ 'id1', 'uid_rtyler', 'uid_dwho' ], 1 ],
+        ],
+        'Conflict, Lua index: entries of the version replaced each time'
+    );
+    is( $session->{$STATUS}, 'merged', 'Conflict, Lua index: status' );
+}
 is_deeply( $warn, [], 'Conflict: no warning' );
 
 my $derr;
