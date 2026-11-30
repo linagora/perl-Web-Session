@@ -29,7 +29,8 @@ package SQLBackendTests;
 #               return non-ASCII values yet (marks this test as TODO)
 #  - exact:   1 to check that searches are case and accent sensitive
 #  - deferredInsert: 1 if the backend inserts a new session at its untie,
-#             not at its tie (PgJSON with the connection pool)
+#             not at its tie (PgJSON with the connection pool, MySQLJSON,
+#             MariaDBJSON)
 #  - explain: sub( $class, $dbh, $args ) returning a list of
 #             [ description, WHERE clause, index or array ref of indexes,
 #               statement ]:

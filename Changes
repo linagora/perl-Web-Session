@@ -1,5 +1,11 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
+Unreleased
+    - MySQLJSON and MariaDBJSON: a new session is written once, at untie:
+      one INSERT and one commit instead of two writes; until its untie,
+      other processes can't read it (see "New sessions" in
+      Web::Session::MySQLJSON)
+
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
       and their index entries expire at _utime + utimeOffset (persistent

@@ -83,6 +83,7 @@ t/Web-Session-searchLtGt.t
 t/Web-Session-Serialize-JSON.t
 t/Web-Session-SQLite.t
 t/Web-Session-Store-DBI.t
+t/Web-Session-Store-deferredInsert.t
 t/Web-Session-Store-File.t
 t/Web-Session-Store-fork.t
 t/Web-Session-Store-MariaDBJSON.t
