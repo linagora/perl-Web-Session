@@ -67,15 +67,9 @@ sub _intArg {
 sub _usable {
     my ( $handle, $since ) = @_;
     return 0 unless $handle->{Active};
-    my $fd = eval { $handle->{pg_socket} };
-    if ( time - $since < $PING_AFTER and defined $fd and $fd >= 0 ) {
-        my $rin = '';
-        vec( $rin, $fd, 1 ) = 1;
-
-        # The descriptor number only: no Perl handle opened, none closed
-        my $ready = select( my $rout = $rin, undef, undef, 0 );
-        return 1 if ( defined $ready and $ready == 0 );
-    }
+    return 1
+      if ( time - $since < $PING_AFTER
+        and Web::Session::_common::_quietSocket($handle) );
     return eval { $handle->ping } ? 1 : 0;
 }
 

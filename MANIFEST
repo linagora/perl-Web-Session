@@ -47,6 +47,7 @@ t/Web-Session-common.t
 t/Web-Session-DBI.t
 t/Web-Session-File.t
 t/Web-Session-fork.t
+t/Web-Session-lazyPing.t
 t/Web-Session-LDAP-server.t
 t/Web-Session-LDAP.t
 t/Web-Session-lowerThan.t

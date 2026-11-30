@@ -38,7 +38,11 @@ itself.
 This applies to all DBI backends (PgJSON, Patroni, MySQLJSON, MariaDBJSON,
 SQLite and Cassandra, and the Postgres, MySQL and MariaDB aliases). The
 handle is cached by DBI C<connect_cached()>, which checks it with C<ping()>
-and reconnects if the connection was lost. It is opened with the attributes
+and reconnects if the connection was lost. The C<ping()> round trip is saved
+when the handle was used less than 30 seconds ago and its socket has nothing
+to read: a connection closed by the server (restart, C<wait_timeout>,
+C<KILL>) has an end of file to read, so it is still detected, pinged and
+replaced. It is opened with the attributes
 that these backends always used (C<AutoCommit> in particular) and gets the
 same flags (C<pg_enable_utf8>, C<mysql_enable_utf8>, C<sqlite_unicode>).
 

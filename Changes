@@ -1,5 +1,11 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
+Unreleased
+    - SQL backends: a reused connection is no longer pinged at each tie when
+      it was used less than 30 seconds ago and the server didn't close it,
+      saving a round trip per session access (see "PERSISTENT DATABASE
+      CONNECTIONS" in Web::Session)
+
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
       and their index entries expire at _utime + utimeOffset (persistent
