@@ -41,8 +41,9 @@ sub _reusedHandle {
     # Fork safe, as the handles of the class methods (see _forkSafeAttr() in
     # _common.pm): a child forked after the parent tied a session must not
     # reuse the parent's handle, nor close its connection
-    my $dbh = DBI->connect_cached( $datasource, $username, $password,
-        Web::Session::_common->_forkSafeAttr($attr) )
+    my $dbh = DBI->connect_cached(
+        Web::Session::_common::_pgDataSource($datasource),
+        $username, $password, Web::Session::_common->_forkSafeAttr($attr) )
       || die $DBI::errstr;
     $self->{reuse_rollback} =
       bless \$dbh, 'Web::Session::Store::DBI::Rollback'

@@ -3,6 +3,12 @@ use warnings;
 no warnings 'once';
 use Test::More;
 
+# DSNs are compared as given: no default timeout added (tested apart)
+BEGIN {
+    require Web::Session::_common;
+    %Web::Session::_common::PG_TIMEOUTS = ();
+}
+
 # Web::Session::Store::Patroni with the connection pool of
 # Web::Session::Store::Postgres, without database: DBI connections and the
 # Patroni API are mocked
@@ -338,6 +344,28 @@ ok( !$lentDbh->{Active}, 'Failover: lent connection closed when given back' );
     is( scalar @FakeDbh::connects, $connects,
         'After failover: pooled connection reused' );
     is( $apiCalls, 2, 'After failover: no API call' );
+}
+
+# Leader cache expired: the API is asked before connecting, not after a
+# statement failed on the DataSource given (here the former primary, a
+# replica now)
+{
+    $Web::Session::Store::Patroni::patroniCache{$ds}->{leader}->{time} -= 3600;
+    local $FakeDbh::readonly{$ds} = 1;
+    local $FakeDbh::down{$ds}     = 0;
+    my $calls = $apiCalls;
+    @FakeDbh::sql = ();
+    {
+        my $store = $class->new;
+        $store->update( session() );
+        is( $store->{dbh}->{Name}, $node2, 'Cache expired: on the primary' );
+    }
+    is( $apiCalls, $calls + 1, 'Cache expired: API asked once' );
+    is_deeply( [ statements($ds) ], [],
+        'Cache expired: nothing sent to the DataSource given' );
+    $calls = $apiCalls;
+    $class->new->update( session() );
+    is( $apiCalls, $calls, 'Cache renewed: no API call' );
 }
 
 # A connection to the former primary given back late (lent during the

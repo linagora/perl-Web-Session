@@ -73,6 +73,41 @@ sub _pingNext {
     return 0;
 }
 
+# Options added to the DataSource of a PostgreSQL connection that doesn't set
+# them (see "TIMEOUTS" in Web::Session): without them, a request waits for the
+# TCP timeout of the system (about 15 minutes) when the server stops
+# answering, a network failure or a frozen primary for example. The mocked
+# tests that compare DataSources empty this hash
+our %PG_TIMEOUTS = ( connect_timeout => 5, tcp_user_timeout => 10_000 );
+
+sub _pgDataSource {
+    my ($dsn) = @_;
+    return $dsn unless ( defined $dsn and $dsn =~ /^dbi:Pg:/i );
+    foreach my $k ( sort keys %PG_TIMEOUTS ) {
+        next if ( $dsn =~ /[:;\s]\Q$k\E\s*=/i );
+        next if ( $k eq 'tcp_user_timeout' and !_tcpUserTimeout() );
+        $dsn .= ( $dsn =~ /[:;]\z/ ? '' : ';' ) . "$k=$PG_TIMEOUTS{$k}";
+    }
+    return $dsn;
+}
+
+# Whether libpq knows tcp_user_timeout (libpq >= 12): it rejects an option it
+# doesn't know, before connecting. Checked once, on a socket path that
+# doesn't exist: no network involved
+my $tcpUserTimeout;
+
+sub _tcpUserTimeout {
+    return $tcpUserTimeout if ( defined $tcpUserTimeout );
+    require DBI;
+    local $@;
+    eval {
+        DBI->connect( 'dbi:Pg:host=/nonexistent;tcp_user_timeout=1',
+            '', '', { PrintError => 0, RaiseError => 0 } );
+    };
+    return $tcpUserTimeout =
+      ( ( $DBI::errstr // '' ) =~ /tcp_user_timeout/ ) ? 0 : 1;
+}
+
 # Socket of a connection to a database server, per driver
 my %SOCKET = (
     Pg      => 'pg_socket',

@@ -99,8 +99,18 @@ After a failure, the API won't be queried again for C<PatroniCircuitBreakerDelay
 seconds (default: 30).
 
 =item * B<Leader caching>: The discovered leader is cached for
-C<PatroniCacheTTL> seconds (default: 60). This cache is used as fallback when
-the API is unavailable.
+C<PatroniCacheTTL> seconds (default: 60). When no leader is cached, or the
+cached one is older, the API is asked before connecting, so that a
+C<DataSource> pointing to a replica (the former primary after a failover)
+isn't used. This cache is used as fallback when the API is unavailable; if
+it is too old, the C<DataSource> given is used. So while the API can't be
+reached, the first tie after the cache expired, and again after each
+C<PatroniCircuitBreakerDelay>, waits C<PatroniTimeout> for each URL of
+C<PatroniUrl> before connecting, even if the database is fine.
+
+=item * B<Timeouts>: connections fail after a few seconds instead of
+waiting for the TCP timeout of the system when the primary stops answering,
+see L<Web::Session/TIMEOUTS>.
 
 =item * B<Split-brain detection>: Refuses to use a cluster that reports
 multiple leaders.

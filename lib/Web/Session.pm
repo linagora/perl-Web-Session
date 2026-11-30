@@ -132,6 +132,37 @@ search methods keeps two connections.
 
 =back
 
+=head1 TIMEOUTS
+
+When a PostgreSQL server stops answering (network failure, frozen or
+isolated primary), a request would wait for the TCP timeout of the system,
+about 15 minutes, and so would every process using this server. So the
+PostgreSQL backends (PgJSON, Patroni and the Postgres alias) add these libpq
+options to the C<DataSource> of their connections, unless it sets them:
+
+=over
+
+=item * C<connect_timeout=5>: a connection fails after 5 seconds;
+
+=item * C<tcp_user_timeout=10000>: a connection whose data stay
+unacknowledged for 10 seconds fails. It doesn't limit a slow query: the
+server acknowledges the data it receives. It needs libpq 12 or later and is
+not added with an older libpq, which would refuse it.
+
+=back
+
+To use other values, set them in the C<DataSource>, for example
+C<dbi:Pg:dbname=sessions;host=db;connect_timeout=3;tcp_user_timeout=5000>.
+The C<DataSource> is only read as text: values set in a libpq service file
+(C<service=...>) are overridden by these options, and an option name
+appearing inside another value (a quoted C<dbname>, for example) prevents
+its addition.
+With L<Web::Session::Patroni>, the failed statement makes the store ask the
+Patroni API for the new primary and try again there.
+
+A server whose processes are frozen while its system still acknowledges
+the network traffic is not detected by these options.
+
 =head1 UNCHANGED SESSIONS ARE NOT REWRITTEN
 
 L<Apache::Session> writes a session at untie as soon as a key was stored,
