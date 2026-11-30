@@ -464,7 +464,8 @@ database error prints the error on STDERR and returns a false first value
 (C<0> in scalar context); the second value is the number of sessions deleted
 before the failure: C<0>, unless a purge that deletes in several steps (LDAP,
 for example) failed midway. Lemonldap::NG then falls back to its slower purge,
-reading all sessions. Redis dies if the server fails.
+reading all sessions. Redis deletes by batches too: a failure of the server
+returns the sessions deleted before it.
 
 =item updateKeys()
 

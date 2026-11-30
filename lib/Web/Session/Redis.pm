@@ -539,49 +539,118 @@ sub deleteIfLowerThan {
       ? $args->{Index}
       : [ split /\s+/, $args->{Index} ];
 
-    $class->get_key_from_all_sessions(
-        $args,
-        sub {
-            my ( $v, $k ) = @_;
-            if ( $rule->{not} ) {
-                foreach ( keys %{ $rule->{not} } ) {
-                    if (defined( $v->{$_} ) and $v->{$_} eq $rule->{not}->{$_}) {
-                        return ();
+    my $ok = eval {
+        $class->_scanSessions(
+            $args,
+            sub {
+                my @expired;
+                foreach ( @{ $_[0] } ) {
+                    my ( $k, $raw ) = @$_;
+                    my $v = eval { unserialize($raw) };
+                    unless ( ref($v) eq 'HASH' ) {
+                        print STDERR "Error in session $k: "
+                          . ( $@ || "not a session\n" );
+                        next;
                     }
+                    next
+                      if (
+                        $rule->{not}
+                        and grep {
+                            defined( $v->{$_} )
+                              and $v->{$_} eq $rule->{not}->{$_}
+                        } keys %{ $rule->{not} }
+                      );
+                    push @expired, [ $k, $v ]
+                      if ( $class->_isDominated( $v, $rule ) );
                 }
-            }
-            my $dominated = $class->_isDominated( $v, $rule );
-            if ($dominated) {
-                # Clean up index entries before deleting the session
-                my $index_ok = 1;
+                _deleteSessions( $redisObj, $args, $index, \@expired,
+                    \$deleted )
+                  if (@expired);
+            },
+            $redisObj
+        );
+        1;
+    };
+    unless ($ok) {
+        print STDERR "Redis error while purging sessions: $@";
+        return wantarray ? ( 0, $deleted ) : 0;
+    }
+    return ( 1, $deleted );
+}
+
+# Deletes the sessions [ $key, $data ] of @$expired and their index entries,
+# in two round trips: the index entries first, then the sessions whose
+# entries were all removed (a session whose entry can't be removed is kept,
+# so that no index entry points to a deleted session). Adds the sessions
+# deleted to $$deleted, also those answered before a failure. Dies when the
+# server fails (connection lost, read-only replica after a failover): an
+# index entry refused by it is not a reason to keep the session and go on.
+# If the DEL round trip fails, the sessions whose index entries were removed
+# stay, missing from the indexes until a purge deletes them
+sub _deleteSessions {
+    my ( $redisObj, $args, $index, $expired, $deleted ) = @_;
+    my ( %failed, $fatal );
+    _pipelined(
+        $redisObj,
+        sub {
+            foreach (@$expired) {
+                my ( $k, $v ) = @$_;
                 foreach my $i (@$index) {
                     my $t = $v->{$i};
                     next unless ( defined($t) and length($t) > 0 );
                     foreach ( _indexNames( $args, _keyName("${i}_$t") ) ) {
                         my ( $name, $hash ) = @$_;
-                        eval {
-                            $hash
-                              ? $redisObj->hdel( $name, $k )
-                              : $redisObj->srem( $name, $k );
+                        my $cb = sub {
+                            return unless ( defined $_[1] );
+                            if ( $_[1] =~
+                                $Web::Session::Store::Redis::CONNECTION_ERROR )
+                            {
+                                $fatal //= "$_[1]\n";
+                                return;
+                            }
+                            warn "Failed to remove '$k' from index '$name': "
+                              . "$_[1]\n";
+                            $failed{$k} = 1;
                         };
-                        if ($@) {
-                            warn "Failed to remove '$k' from index '$name': $@";
-                            $index_ok = 0;
-                        }
+                        $hash
+                          ? $redisObj->hdel( $name, $k, $cb )
+                          : $redisObj->srem( $name, $k, $cb );
                     }
                 }
-                if ($index_ok) {
-                    $redisObj->del($k);
-                    $deleted++;
-                }
-                else {
-                    warn "Skipping deletion of session '$k' due to index cleanup failure";
-                }
             }
-            return ();
-        },
+        }
     );
-    return ( 1, $deleted );
+    die $fatal if ( defined $fatal );
+    my @keys = grep { !$failed{$_} } map { $_->[0] } @$expired;
+    warn "Skipping deletion of session '$_' due to index cleanup failure\n"
+      foreach ( sort keys %failed );
+    return unless (@keys);
+    my $delErr;
+    _pipelined(
+        $redisObj,
+        sub {
+            foreach (@keys) {
+                $redisObj->del(
+                    $_,
+                    sub {
+                        if   ( defined $_[1] ) { $delErr //= "[del] $_[1]\n" }
+                        else                   { $$deleted++ }
+                    }
+                );
+            }
+        }
+    );
+    die $delErr if ( defined $delErr );
+}
+
+# Sends the commands queued by $code and waits for their answers. If sending
+# dies (connection lost), the callbacks already queued are run before dying
+sub _pipelined {
+    my ( $redisObj, $code ) = @_;
+    eval { $code->(); $redisObj->wait_all_responses; 1 } and return;
+    my $err = $@;
+    eval { $redisObj->wait_all_responses };
+    die $err;
 }
 
 sub extractFields {
@@ -616,44 +685,61 @@ sub isLlngKey {
 sub get_key_from_all_sessions {
     my ( $class, $args, $data ) = @_;
     my %res;
+    $class->_scanSessions(
+        $args,
+        sub {
+            foreach ( @{ $_[0] } ) {
+                my ( $k, $v ) = @$_;
+                eval {
+                    my $tmp = unserialize($v);
+                    if ( ref($data) eq 'CODE' ) {
+                        $tmp = &$data( $tmp, $k );
+                        $res{$k} = $tmp if ( defined($tmp) );
+                    }
+                    elsif ($data) {
+                        $data = [$data] unless ( ref($data) );
+                        $res{$k}->{$_} = $tmp->{$_} foreach (@$data);
+                    }
+                    else {
+                        $res{$k} = $tmp;
+                    }
+                };
+                if ($@) {
+                    print STDERR "Error in session $k: $@\n";
 
-    my $redisObj = $class->_getRedis($args);
+                    # Don't delete, it may own to another app
+                    #delete $res{$k};
+                }
+            }
+        }
+    );
+    return \%res;
+}
+
+# Calls $code->( [ [ $key, $serialized ], ... ] ) for each batch of sessions:
+# the keys of a SCAN call ($SCAN_COUNT) that match keysRe, read with MGET.
+# MGET gives undef for a key of another type (an index set or hash) or
+# deleted meanwhile: such keys are skipped, without a TYPE round trip per key,
+# as empty values are
+sub _scanSessions {
+    my ( $class, $args, $code, $redisObj ) = @_;
+    $redisObj ||= $class->_getRedis($args);
     my $cursor   = 0;
     do {
-        my ( $new_cursor, $keys ) = $redisObj->scan($cursor);
-        foreach my $k (@$keys) {
-
-            # Keep only our keys
-            next unless $class->isLlngKey( $args, $k );
-
-            # Don't scan sets,...
-            next unless $redisObj->type($k) eq 'string';
-            eval {
-                my $v = $redisObj->get($k);
-                next unless $v;
-                my $tmp = unserialize($v);
-                if ( ref($data) eq 'CODE' ) {
-                    $tmp = &$data( $tmp, $k );
-                    $res{$k} = $tmp if ( defined($tmp) );
-                }
-                elsif ($data) {
-                    $data = [$data] unless ( ref($data) );
-                    $res{$k}->{$_} = $tmp->{$_} foreach (@$data);
-                }
-                else {
-                    $res{$k} = $tmp;
-                }
-            };
-            if ($@) {
-                print STDERR "Error in session $k: $@\n";
-
-                # Don't delete, it may own to another app
-                #delete $res{$k};
-            }
+        my ( $new_cursor, $keys ) =
+          $redisObj->scan( $cursor, 'COUNT', $SCAN_COUNT );
+        my @keys = grep { $class->isLlngKey( $args, $_ ) } @$keys;
+        if (@keys) {
+            my @values = _mget( $redisObj, @keys );
+            $code->(
+                [
+                    map { length( $values[$_] // '' ) ? [ $keys[$_], $values[$_] ] : () }
+                      0 .. $#keys
+                ]
+            );
         }
         $cursor = $new_cursor;
     } while ( $cursor != 0 );
-    return \%res;
 }
 
 sub _getRedis {
