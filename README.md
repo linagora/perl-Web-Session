@@ -14,6 +14,10 @@ through indexes (`searchOn()`, `searchOnExpr()`, `searchLt()`, `searchGt()`,
 - **Includes many fixes still pending in Apache::Session::Browseable**: SQL
   injections, `deleteIfLowerThan()` rules, UTF-8 handling, Redis index
   cleanup, identifier quoting, performance of full scans, connection reuse...
+- **Faster and more resilient**: connections are reused, round trips and
+  commits are cut down, and a lost database or Redis server is detected and
+  replaced instead of blocking or failing every session (see
+  [Performance](#performance)).
 - **Better tested**: the backends are tested in CI against real servers
   (PostgreSQL, MySQL, two MariaDB versions, Redis, OpenLDAP), with a shared
   SQL test suite and `EXPLAIN` checks that the documented indexes are really
@@ -67,6 +71,43 @@ my $sessions =
 Web::Session::PgJSON->deleteIfLowerThan( $args,
     { or => { _utime => time - 7200 } } );
 ```
+
+## Performance
+
+LemonLDAP::NG under a load test (30 requests/s of logins, logouts and portal
+pages, sessions in PostgreSQL), with only the PostgreSQL session store
+changed from Apache::Session::Browseable to the connection pool of
+Web::Session:
+
+|                                  | Apache::Session::Browseable | Web::Session |
+|----------------------------------|-----------------------------|--------------|
+| PostgreSQL connections opened    | 10,282 (one per tied session) | almost none (pool)          |
+| PostgreSQL CPU                   | 52% of a core               | 9% of a core |
+| Login, median / 99th percentile  | 189 ms / 249 ms             | 127 ms / 166 ms |
+
+Access to one session (tie, read or write, untie) by one process, with the
+database on the same host (Docker), a 60-key session and 3 indexed fields
+for Redis, in microseconds (Apache::Session::Browseable 1.3.19 →
+Web::Session):
+
+| Backend           | create        | read        | update        |
+|-------------------|---------------|-------------|---------------|
+| PgJSON            | 6,200 → 190   | 5,900 → 130 | 6,300 → 240   |
+| Patroni           | 6,700 → 1,000 | 6,200 → 150 | 6,600 → 990   |
+| MySQLJSON         | 4,800 → 2,200 | 440 → 160   | unchanged (one commit) |
+| Redis, `reuse`    | 300 → 120     | 120 → 85    | 290 → 145     |
+| Redis             | 430 → 270     | unchanged   | 410 → 310     |
+
+Apache::Session::Browseable opens a PostgreSQL connection for each tied
+session; Web::Session keeps them in a pool and saves the `ping`, the
+transaction that protects nothing, and the second write of a new session.
+With MySQL, MariaDB and Patroni, a write waits for the disk at commit: a new
+session is now written with one commit instead of two, and a Patroni session
+that was only read no longer waits for the disk. Redis commands are
+pipelined, and with `reuse` the database is selected once. On a real
+network, each round trip saved weighs more than on one host. Web::Session's
+Redis updates also check for concurrent updates and merge them, which
+Apache::Session::Browseable doesn't.
 
 ## Migrating from Apache::Session::Browseable
 
