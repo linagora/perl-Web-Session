@@ -5,6 +5,9 @@ Unreleased
       written together, the index entries of an update are replaced in one
       round trip, a session is deleted in one round trip (see
       Web::Session::Store::Redis)
+    - Redis: a new session is written once, at untie, in one round trip
+      (instead of an empty session at tie, then a checked update); until its
+      untie, other processes can't read it (see Web::Session::Store::Redis)
 
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
