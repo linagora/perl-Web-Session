@@ -47,10 +47,6 @@ our $MAX_IDLE     = 4;       # idle connections kept per data source
 our $IDLE_TIMEOUT = 120;     # seconds: an idle connection older is closed
 our $MAX_LIFETIME = 3600;    # seconds: an older connection isn't kept
 
-# An idle connection given back less than $PING_AFTER seconds ago is lent
-# without a round trip if its socket has nothing to read (see _usable())
-our $PING_AFTER = 30;
-
 # Integer argument $name of $args, or $default
 sub _intArg {
     my ( $args, $name, $default ) = @_;
@@ -65,15 +61,9 @@ sub _intArg {
 sub _usable {
     my ( $handle, $since ) = @_;
     return 0 unless $handle->{Active};
-    my $fd = eval { $handle->{pg_socket} };
-    if ( time - $since < $PING_AFTER and defined $fd and $fd >= 0 ) {
-        my $rin = '';
-        vec( $rin, $fd, 1 ) = 1;
-
-        # The descriptor number only: no Perl handle opened, none closed
-        my $ready = select( my $rout = $rin, undef, undef, 0 );
-        return 1 if ( defined $ready and $ready == 0 );
-    }
+    return 1
+      if ( time - $since < $Web::Session::_common::PING_AFTER
+        and Web::Session::_common::_quietSocket($handle) );
     return eval { $handle->ping } ? 1 : 0;
 }
 

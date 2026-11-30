@@ -9,6 +9,11 @@ our $VERSION = '1.1.0';
 # 1..1_000_000 fall back to the default (a huge value would break LIMIT)
 our $BatchSize = 1000;
 
+# Seconds during which a connection used is taken as alive if its socket has
+# nothing to read, see _lazyPing() (and _usable() in Store/Postgres.pm)
+our $PING_AFTER = 30;
+our %CALLBACKS  = ( ping => \&_lazyPing );
+
 # Attributes of the handles used by class methods (searchOn(), ...), made fork
 # safe. These handles are shared through DBI->connect_cached(): in a pre-fork
 # server, if the parent called a class method before forking, every child
@@ -22,9 +27,74 @@ our $BatchSize = 1000;
 # its own connect_cached() cache: a handle is never shared between threads.
 # A store connected before a fork is handled by _forgetInheritedHandle() in
 # Store/DBI.pm
+# - Callbacks, HandleError: see _lazyPing()
 sub _forkSafeAttr {
     my ( $class, $attr ) = @_;
-    return { %$attr, AutoInactiveDestroy => 1, private_ws_pid => $$ };
+    return {
+        HandleError => \&_pingNext,
+        %$attr,
+        AutoInactiveDestroy => 1,
+        private_ws_pid      => $$,
+        Callbacks           => \%CALLBACKS,
+    };
+}
+
+# connect_cached() pings a cached handle each time it returns it: a round trip
+# at each tie, as long as the query itself. A handle returned less than
+# $PING_AFTER seconds ago whose socket has nothing to read is alive: a
+# connection closed by the server (restart, wait_timeout, KILL) has an end of
+# file or a reset to read. An older handle (a NAT or a load balancer may have
+# dropped the connection without a word) and a driver without socket (SQLite)
+# are pinged. Callbacks of DBI: when the callback undefines $_, ping() is not
+# called and the callback returns its result. The hash is the same for every
+# handle, as connect_cached() keys its cache with the attributes.
+# A connection lost without a word (NAT, firewall, frozen server) keeps a
+# quiet socket: the query fails. The HandleError of the handle (inherited by
+# its statement handles) then makes the next reuse ping it, so that
+# connect_cached() replaces it at once
+sub _lazyPing {
+    my ($dbh) = @_;
+    my $last = $dbh->{private_ws_seen};
+    my $now  = time;
+    $dbh->{private_ws_seen} = $now;
+    return
+      unless ( defined $last
+        and $now - $last < $PING_AFTER
+        and _quietSocket($dbh) );
+    undef $_;
+    return 1;
+}
+
+# HandleError, see _lazyPing(). Returns false: RaiseError still applies
+sub _pingNext {
+    my ( undef, $h ) = @_;
+    my $dbh = ( $h->{Type} // '' ) eq 'st' ? $h->{Database} : $h;
+    $dbh->{private_ws_seen} = undef if ($dbh);
+    return 0;
+}
+
+# Socket of a connection to a database server, per driver
+my %SOCKET = (
+    Pg      => 'pg_socket',
+    mysql   => 'mysql_sockfd',
+    MariaDB => 'mariadb_sockfd',
+);
+
+# Whether $dbh is active and its socket has nothing to read (no end of file,
+# reset or unexpected data), without a round trip. False for a driver without
+# socket
+sub _quietSocket {
+    my ($dbh) = @_;
+    return 0 unless ( $dbh->{Active} );
+    my $attr = $SOCKET{ $dbh->{Driver}->{Name} } or return 0;
+    my $fd = eval { $dbh->{$attr} };
+    return 0 unless ( defined $fd and $fd >= 0 );
+    my $rin = '';
+    vec( $rin, $fd, 1 ) = 1;
+
+    # The descriptor number only: no Perl handle opened, none closed
+    my $ready = select( my $rout = $rin, undef, undef, 0 );
+    return ( defined $ready and $ready == 0 ) ? 1 : 0;
 }
 
 sub _tabInTab {
