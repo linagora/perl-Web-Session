@@ -682,9 +682,7 @@ Apache::Session::Redis
        #database => 0,
 
        # Use a persistent connection to the Redis server
-       # (value is the connection cache key)
-       # You'll probably also want to set
-       # read_timeout, write_timeout, reconnect and every
+       # (value is the connection cache key), see PERSISTENT CONNECTION
        reuse => "myserver",
 
        # Choose your browseable fields
@@ -818,6 +816,31 @@ session and relative to the version it replaces, so they stay consistent,
 except when a session updated concurrently too often is overwritten (see
 L<Web::Session::Store::Redis>): the stale entry then expires with the
 session, unless the session doesn't expire.
+
+=head1 PERSISTENT CONNECTION
+
+With C<reuse>, each process keeps its connection to Redis between sessions,
+under the given key. With Redis.pm and Redis::Fast, with C<server>, C<sock> or
+C<sentinels>:
+
+=over
+
+=item * the database given by C<database> is selected once, not at each tie;
+
+=item * when an operation fails because the connection is broken (Redis
+restarted, network failure, read timeout) or because a Sentinel failover left
+it on a read-only replica (C<READONLY>), the connection is forgotten and the
+next tie opens a new one (with Sentinel, to the new primary). The read of an
+existing session and the write of a new one (same id, same data) are tried
+again at once on a new connection, so they succeed if Redis is back; an
+update is not tried again: its error is raised, as it may have been done.
+
+=back
+
+The C<reconnect> and C<every> options make the client itself reconnect
+during an operation, for C<reconnect> seconds: a command then waits that long
+while Redis is down. Set C<read_timeout> and C<write_timeout> (and
+C<cnx_timeout>) so that a frozen server doesn't block requests.
 
 =head1 SEE ALSO
 

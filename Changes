@@ -23,6 +23,11 @@ Unreleased
     - Redis: a new session is written once, at untie, in one round trip
       (instead of an empty session at tie, then a checked update); until its
       untie, other processes can't read it (see Web::Session::Store::Redis)
+    - Redis, with reuse: a connection broken by a restart of Redis, a
+      network failure or a Sentinel failover is replaced by a new one,
+      instead of making every following session fail until the process
+      restarts; the database is selected once, not at each tie (see
+      "PERSISTENT CONNECTION" in Web::Session::Redis)
 
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
