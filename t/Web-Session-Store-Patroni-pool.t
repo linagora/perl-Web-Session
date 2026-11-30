@@ -3,6 +3,12 @@ use warnings;
 no warnings 'once';
 use Test::More;
 
+# DSNs are compared as given: no default timeout added (tested apart)
+BEGIN {
+    require Web::Session::_common;
+    %Web::Session::_common::PG_TIMEOUTS = ();
+}
+
 # Web::Session::Store::Patroni with the connection pool of
 # Web::Session::Store::Postgres, without database: DBI connections and the
 # Patroni API are mocked

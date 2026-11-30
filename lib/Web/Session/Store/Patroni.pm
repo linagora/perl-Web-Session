@@ -84,7 +84,9 @@ sub connection {
                 { RaiseError => 1, AutoCommit => 0 }
             );
             $self->{dbh} = $reused || DBI->connect(
-                $session->{args}->{DataSource},
+                Web::Session::_common::_pgDataSource(
+                    $session->{args}->{DataSource}
+                ),
                 $session->{args}->{UserName},
                 $session->{args}->{Password},
                 { RaiseError => 1, AutoCommit => 0 }

@@ -284,8 +284,10 @@ sub _classDbh {
     my $datasource = $args->{DataSource} or die "No datasource given !";
     my $username   = $args->{UserName};
     my $password   = $args->{Password};
-    my $dbh =
-      DBI->connect_cached( $datasource, $username, $password,
+    my $dbh = DBI->connect_cached(
+        Web::Session::_common::_pgDataSource($datasource),
+        $username,
+        $password,
         Web::Session::_common->_forkSafeAttr(
             { RaiseError => 1, AutoCommit => 1 }
         )

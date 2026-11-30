@@ -166,7 +166,7 @@ sub _borrow {
     }
     unless ($dbh) {
         $dbh = DBI->connect(
-            $datasource,
+            Web::Session::_common::_pgDataSource($datasource),
             $username,
             $password,
             {
@@ -310,6 +310,9 @@ sub connection {
     unless ( _poolApplies($args) ) {
 
         # AutoCommit off: see "Why AutoCommit differs" in Store/DBI.pm
+        local $args->{DataSource} =
+          Web::Session::_common::_pgDataSource( $args->{DataSource}
+              || $Apache::Session::Store::Postgres::DataSource );
         $self->_connection( $session, 'Apache::Session::Store::Postgres',
             { RaiseError => 1, AutoCommit => 0 } );
         $self->{dbh}->{pg_enable_utf8} = 1;

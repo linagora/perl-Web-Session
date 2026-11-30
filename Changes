@@ -1,6 +1,13 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
 Unreleased
+    - PostgreSQL backends: connections get connect_timeout=5 and
+      tcp_user_timeout=10000 unless the DataSource sets them, so that a
+      request fails within seconds instead of waiting about 15 minutes
+      when the server stops answering (see "TIMEOUTS" in Web::Session)
+    - Patroni: when the leader cache is empty or expired, the Patroni API is
+      asked before connecting, instead of failing first on a DataSource
+      that points to a replica (see Web::Session::Patroni)
     - Security: Web::Session::Generate::SHA256 no longer falls back to a
       predictable session ID (derived from time, rand() and the PID) when the
       system random source can't be read: creating the session dies instead
