@@ -5,7 +5,7 @@ use Scalar::Util ();
 use Apache::Session::Store::DBI;
 use Web::Session::_common;
 our @ISA     = qw(Apache::Session::Store::DBI);
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 # Connection reuse (default): returns a handle cached by DBI->connect_cached()
 # (which pings it and reconnects if needed), opened with the attributes $attr

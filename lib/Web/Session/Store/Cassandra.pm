@@ -7,7 +7,7 @@ use Web::Session::Store::DBI;
 use Web::Session::Store::Cassandra;
 
 our @ISA     = qw(Web::Session::Store::DBI);
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 our $DataSource = undef;
 our $UserName   = undef;

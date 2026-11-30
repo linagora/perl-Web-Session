@@ -8,7 +8,7 @@ use Web::Session::Store::DBI;
 use Web::Session::Store::Postgres;
 
 our @ISA     = qw(Apache::Session::Store::Postgres);
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 # Cache structure per DataSource:
 # {

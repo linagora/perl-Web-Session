@@ -10,7 +10,7 @@ use Web::Session::Generate::SHA256;
 use Web::Session::Serialize::JSON;
 use JSON qw(to_json);
 
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 our @ISA     = qw(Apache::Session);
 
 sub populate {

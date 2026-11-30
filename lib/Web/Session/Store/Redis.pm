@@ -4,7 +4,7 @@ use strict;
 use JSON;
 use Scalar::Util ();
 
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 # Key of the session object holding the result of update(), see "DESCRIPTION"
 use constant STATUS => 'web_session_redis_update';
