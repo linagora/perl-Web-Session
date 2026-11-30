@@ -153,11 +153,44 @@ sub _ttl {
 
 sub _set {
     my ( $self, $session, @opts ) = @_;
+    return $self->{cache}->set( _setArgs( $session, @opts ) );
+}
+
+sub _setArgs {
+    my ( $session, @opts ) = @_;
     my $ttl = _ttl($session);
-    return $self->{cache}->set(
+    return (
         $session->{data}->{_session_id},
         $session->{serialized}, ( $ttl ? ( 'EX', $ttl ) : () ), @opts
     );
+}
+
+# Sends the commands [ $command, $fatal, @args ] in one round trip. Dies with
+# the error of the first $fatal command that failed; the errors of the others
+# are ignored (key of another type)
+sub _pipeline {
+    my ( $self, @cmds ) = @_;
+    my $r = $self->{cache};
+    my $err;
+    my $sent = eval {
+        foreach (@cmds) {
+            my ( $cmd, $fatal, @args ) = @$_;
+            $r->$cmd( @args,
+                sub { $err //= "[$cmd] $_[1]" if ( $fatal and defined $_[1] ) }
+            );
+        }
+        $r->wait_all_responses;
+        1;
+    };
+
+    # Replies left unread would be taken for those of the next commands
+    unless ($sent) {
+        my $e = $@;
+        eval { $r->wait_all_responses };
+        die $e;
+    }
+    die "$err\n" if ( defined $err );
+    return 1;
 }
 
 # XX: another process may have deleted the session (logout, revocation,
@@ -280,13 +313,14 @@ sub insert {
           // die "[exec] unexpected reply\n";
     }
     else {
-        my $id = $session->{data}->{_session_id};
-        $self->_set($session);
+        my $id   = $session->{data}->{_session_id};
+        my @cmds = ( [ 'set', 1, _setArgs($session) ] );
         foreach my $i (@$index) {
             my $t = $session->{data}->{$i};
             next unless ( defined($t) and ( length($t) > 0 ) );
-            $self->{cache}->sadd( keyName("${i}_$t"), $id );
+            push @cmds, [ 'sadd', 1, indexName( $i, $t ), $id ];
         }
+        $self->_pipeline(@cmds);
     }
     $session->{ +READ }   = $session->{serialized};
     $session->{ +STATUS } = 'written';
@@ -343,6 +377,7 @@ sub _update {
         return 'deleted' unless ( $self->_overwrite($session) );
     }
 
+    my @cmds;
     foreach my $i (@$index) {
         my $old_val = defined($old_data) ? $old_data->{$i} : undef;
         my $new_val = $session->{data}->{$i};
@@ -353,15 +388,16 @@ sub _update {
                 || length($new_val) == 0
                 || $old_val ne $new_val )
             {
-                eval { $self->{cache}->srem( keyName("${i}_$old_val"), $id ) };
+                push @cmds, [ 'srem', 0, indexName( $i, $old_val ), $id ];
             }
         }
 
         # Add new index entry
         if ( defined($new_val) && length($new_val) > 0 ) {
-            $self->{cache}->sadd( keyName("${i}_$new_val"), $id );
+            push @cmds, [ 'sadd', 1, indexName( $i, $new_val ), $id ];
         }
     }
+    $self->_pipeline(@cmds) if (@cmds);
     return $status;
 }
 
@@ -437,16 +473,14 @@ sub _updateHashIndex {
     my ( $cur, $done, $failed );
     eval {
         for ( 1 .. $MAX_TRIES ) {
-            unless ( eval { $r->watch($id); 1 } ) {
-                my $err = $@;
-                die $err unless ( _refused($err) );
+            ( $cur, my $err ) = $self->_watchGet($id);
+            if ( defined $err ) {
+                die "$err\n" unless ( _refused($err) );
                 _warnUnchecked($err);
                 $failed = 1;
-                $cur    = $r->get($id);
                 $done   = 0 unless ( defined $cur );
                 last;
             }
-            $cur = $r->get($id);
             unless ( defined $cur ) {
                 $r->unwatch;
                 $done = 0;
@@ -485,6 +519,28 @@ sub _updateHashIndex {
     return 'deleted' unless ($done);
     $session->{ +READ } = $session->{serialized};
     return $status;
+}
+
+# WATCH and GET of session $id in one round trip: GET runs even if WATCH is
+# refused. Returns the session and the error of WATCH; dies if GET fails
+sub _watchGet {
+    my ( $self, $id ) = @_;
+    my $r = $self->{cache};
+    my ( $cur, $watchErr, $getErr );
+    my $sent = eval {
+        $r->watch( $id,
+            sub { $watchErr = "[watch] $_[1]" if ( defined $_[1] ) } );
+        $r->get( $id, sub { ( $cur, $getErr ) = @_ } );
+        $r->wait_all_responses;
+        1;
+    };
+    unless ($sent) {
+        my $e = $@;
+        eval { $r->wait_all_responses };
+        die $e;
+    }
+    die "[get] $getErr\n" if ( defined $getErr );
+    return ( $cur, $watchErr );
 }
 
 # Refusals that a retry won't change: ACL, command renamed or not supported by
@@ -641,14 +697,14 @@ sub remove {
 
     my $id   = $session->{data}->{_session_id};
     my $hash = hashIndex( $session->{args} );
+    my @cmds;
     foreach my $i (@$index) {
         my $t;
         next unless ( $t = $session->{data}->{$i} );
-        eval { $self->{cache}->srem( indexName( $i, $t ), $id ); };
-        eval { $self->{cache}->hdel( hashIndexName( $i, $t ), $id ); }
-          if ($hash);
+        push @cmds, [ 'srem', 0, indexName( $i, $t ), $id ];
+        push @cmds, [ 'hdel', 0, hashIndexName( $i, $t ), $id ] if ($hash);
     }
-    $self->{cache}->del($id);
+    $self->_pipeline( @cmds, [ 'del', 1, $id ] );
 }
 
 sub _getRedis {
@@ -731,6 +787,14 @@ session, then C<MULTI>/C<EXEC>, aborted if it changes meanwhile), without
 Lua: the index entries replaced are those of the version replaced. Each
 update thus transfers the session about twice: the version read is sent with
 the new one, or read back with C<GET>.
+
+Commands that don't depend on each other's reply are pipelined: a new session
+and its index entries are written in one round trip, the index entries of an
+update are replaced in one round trip after the session is written, and a
+session and its index entries are deleted in one round trip. With
+C<utimeOffset> and C<Index>, C<WATCH> and C<GET> are sent together. Failing
+to add an index entry or to write or delete the session is an error, failing
+to remove an old index entry is not.
 
 If another process updated the session meanwhile, the changes made since the
 read are applied, key by key, to the stored version, and the write is tried

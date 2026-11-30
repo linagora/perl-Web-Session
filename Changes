@@ -1,5 +1,11 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
+Unreleased
+    - Redis: fewer round trips: a new session and its index entries are
+      written together, the index entries of an update are replaced in one
+      round trip, a session is deleted in one round trip (see
+      Web::Session::Store::Redis)
+
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
       and their index entries expire at _utime + utimeOffset (persistent

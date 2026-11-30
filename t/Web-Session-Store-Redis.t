@@ -15,13 +15,37 @@ sub AUTOLOAD {
     our $AUTOLOAD;
     ( my $m = $AUTOLOAD ) =~ s/.*:://;
     return if $m eq 'DESTROY';
+
+    # Pipelined command: the reply goes to the callback, called by
+    # wait_all_responses()
+    my $cb = ref( $_[-1] ) eq 'CODE' ? pop : undef;
     push @{ $self->{calls} }, [ $m, @_ ];
+    $self->{trips}++ unless ($cb);
     my $res = $self->{res}->{$m};
 
-    # A list of replies is consumed one by one, a code ref is called
+    # A list of replies is consumed one by one, a code ref is called. A
+    # reply MockRedis::Error->new($msg) is an error reply
     $res = shift @$res if ( ref($res) eq 'ARRAY' );
-    return ref($res) eq 'CODE' ? $res->(@_) : $res;
+    $res = $res->(@_) if ( ref($res) eq 'CODE' );
+    if ($cb) {
+        push @{ $self->{cbs} },
+          ref($res) eq 'MockRedis::Error'
+          ? sub { $cb->( undef, $$res ) }
+          : sub { $cb->($res) };
+        return;
+    }
+    die "[$m] $$res\n" if ( ref($res) eq 'MockRedis::Error' );
+    return $res;
 }
+
+sub wait_all_responses {
+    my $cbs = delete $_[0]->{cbs} || [];
+    $_[0]->{trips}++ if (@$cbs);
+    $_->() foreach @$cbs;
+}
+
+package MockRedis::Error;
+sub new { my ( $class, $msg ) = @_; bless \$msg, $class }
 
 package main;
 
@@ -180,13 +204,17 @@ is( ttl( { _utime => $now }, utimeOffset => '00' ),
         return if $m eq 'DESTROY';
         my $cb = ref( $_[-1] ) eq 'CODE' ? pop : undef;
         push @{ $self->{calls} }, [ $m, @_ ];
+        $self->{trips}++ unless ($cb);
         die "[$m] Not connected\n" if ( $croak{$m} );
         return unless ($cb);
         # Commands of the transaction
         my ($multi) =
           grep { $self->{calls}->[$_]->[0] eq 'multi' }
           reverse 0 .. $#{ $self->{calls} };
-        my @tx = @{ $self->{calls} }[ $multi + 1 .. $#{ $self->{calls} } - 1 ];
+        my @tx =
+          $m eq 'exec'
+          ? @{ $self->{calls} }[ $multi + 1 .. $#{ $self->{calls} } - 1 ]
+          : ();
         push @{ $self->{cbs} }, sub {
             if ( $m eq 'exec' ) {
 
@@ -201,13 +229,29 @@ is( ttl( { _utime => $now }, utimeOffset => '00' ),
                 $cb->( [ map { [ 1, $execErr{ $_->[0] } ] } @tx ] );
             }
             elsif ( $queueErr{$m} ) { $cb->( undef, $queueErr{$m} ) }
-            else                     { $cb->( $m eq 'multi' ? 'OK' : 'QUEUED' ) }
+            else {
+                $cb->( $m =~ /^(?:multi|watch|unwatch)\z/ ? 'OK' : 'QUEUED' );
+            }
         };
     }
 
     sub wait_all_responses {
+        $_[0]->{trips}++ if ( @{ $_[0]->{cbs} } );
         $_->() foreach @{ $_[0]->{cbs} };
         $_[0]->{cbs} = [];
+    }
+
+    # GET of the session, outside the transaction: $reply is computed when
+    # the command is sent (it may die, as a client error)
+    sub mockGet {
+        my ( $self, $reply, @args ) = @_;
+        my $cb = ref( $args[-1] ) eq 'CODE' ? pop @args : undef;
+        push @{ $self->{calls} }, ['get'];
+        $self->{trips}++ unless ($cb);
+        my $res = ref($reply) eq 'CODE' ? $reply->() : $reply;
+        return $res unless ($cb);
+        push @{ $self->{cbs} }, sub { $cb->($res) };
+        return;
     }
 }
 
@@ -216,7 +260,7 @@ sub tx {
     my $store = bless { cache => MockTx->new }, 'Web::Session::Store::Redis';
     my $old_raw = $old ? 'old' : undef;
     no warnings qw(redefine once);
-    local *MockTx::get = sub { push @{ $_[0]->{calls} }, ['get']; $old_raw };
+    local *MockTx::get = sub { shift->mockGet( $old_raw, @_ ) };
     my $session = {
         data        => { _session_id => 'id1', %$data },
         serialized  => '{}',
@@ -404,6 +448,87 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
         ],
         'remove: session removed from both indexes'
     );
+}
+
+# Index entries are written in the same round trip as the session (insert)
+# or in one round trip after it (update); remove() needs one round trip
+{
+    my $pipe = sub {
+        my ( $method, $session, %res ) = @_;
+        my $store = bless { cache => MockRedis->new( set => 'OK', %res ) },
+          'Web::Session::Store::Redis';
+        my $ret = eval { $store->$method($session) };
+        return ( $store->{cache}, $ret, $@ );
+    };
+    my $session = sub {
+        return {
+            data => { _session_id => 'id1', uid => 'dwho', mail => 'd@w' },
+            serialized => '{}',
+            args       => { Index => 'uid mail', @_ },
+        };
+    };
+
+    my ($r) = $pipe->( 'insert', $session->() );
+    is_deeply(
+        $r->{calls},
+        [
+            [ 'set',  'id1',      '{}' ],
+            [ 'sadd', 'uid_dwho', 'id1' ],
+            [ 'sadd', 'mail_d@w', 'id1' ],
+        ],
+        'insert: session and index entries'
+    );
+    is( $r->{trips}, 1, 'insert: one round trip' );
+
+    my $s = $session->();
+    $s->{unserialize} =
+      sub { $_[0]->{data} = { _session_id => 'id1', uid => 'old' } };
+    ($r) = $pipe->( 'update', $s, get => '{}' );
+    is_deeply(
+        [ map { "$_->[0] $_->[1]" } @{ $r->{calls} } ],
+        [ 'get id1', 'set id1', 'srem uid_old', 'sadd uid_dwho',
+            'sadd mail_d@w' ],
+        'update, version unknown: index entries replaced'
+    );
+    is( $r->{trips}, 3, 'update: index entries in one round trip' );
+
+    ($r) = $pipe->( 'remove', $session->( utimeOffset => 60 ) );
+    is_deeply(
+        [ map { "$_->[0] $_->[1]" } @{ $r->{calls} } ],
+        [
+            'srem uid_dwho', 'hdel hidx:uid_dwho',
+            'srem mail_d@w', 'hdel hidx:mail_d@w',
+            'del id1'
+        ],
+        'remove: index entries and session'
+    );
+    is( $r->{trips}, 1, 'remove: one round trip' );
+
+    my ( $ret, $err );
+    ( $r, $ret, $err ) = $pipe->(
+        'insert', $session->(),
+        sadd => MockRedis::Error->new('OOM command not allowed')
+    );
+    is( $err, "[sadd] OOM command not allowed\n", 'insert: SADD error raised' );
+    ( $r, $ret, $err ) = $pipe->(
+        'remove', $session->(),
+        srem => MockRedis::Error->new('WRONGTYPE Operation')
+    );
+    is( $err, '', 'remove: SREM error ignored' );
+    is( $r->{calls}->[-1]->[0], 'del', 'remove: session deleted anyway' );
+    ( $r, $ret, $err ) = $pipe->(
+        'remove', $session->(),
+        del => MockRedis::Error->new('READONLY replica')
+    );
+    is( $err, "[del] READONLY replica\n", 'remove: DEL error raised' );
+
+    # A client error while sending: the replies already due are read, so
+    # that they are not taken for those of the next commands
+    ( $r, $ret, $err ) =
+      $pipe->( 'insert', $session->(), sadd => sub { die "Not connected\n" } );
+    is( $err, "Not connected\n", 'insert: client error raised' );
+    is( $r->{trips}, 1, 'insert: pending replies read after a client error' );
+    is( $r->{cbs}, undef, 'insert: no reply left' );
 }
 
 # HEXPIRE support is checked once per server
@@ -908,6 +1033,8 @@ is( scalar( grep { $_->[0] eq 'set' } @$calls ),
 # aborted by WATCH, undef: default)
 my $readU = ser( { %{ unser($read) }, _utime => $now } );
 
+my $trips;    # round trips of the last runHash()
+
 sub runHash {
     my ( $data, $gets, @exec ) = @_;
     my $store = bless { cache => MockTx->new }, 'Web::Session::Store::Redis';
@@ -923,14 +1050,15 @@ sub runHash {
     {
         no warnings 'redefine';
         local *MockTx::get = sub {
-            push @{ $_[0]->{calls} }, ['get'];
-            return ref($gets) eq 'CODE' ? $gets->() : shift @$gets;
+            shift->mockGet( sub { ref($gets) eq 'CODE' ? $gets->() : shift @$gets },
+                @_ );
         };
         local @MockTx::execReplies = grep { defined } @exec;
         local $SIG{__WARN__} = sub { push @warnings, @_ };
         eval { $ret = $store->update($session) };
         $err = $@;
     }
+    $trips = $store->{cache}->{trips};
     return ( $store->{cache}->{calls}, $session, \@warnings, $err, $ret );
 }
 
@@ -954,6 +1082,7 @@ is( $session->{$READ}, $session->{serialized},
     'Index hashes: version written kept' );
 is_deeply( $warn, [], 'Index hashes: no warning' );
 is( $session->{$STATUS}, 'written', 'Index hashes: status' );
+is( $trips, 2, 'Index hashes: WATCH and GET, then the transaction' );
 
 my $curU =
   ser( { %{ unser($readU) }, uid => 'other', x => 'y', _utime => $now + 100 } );
@@ -1062,16 +1191,14 @@ is_deeply( [ map { $_->[0] } @$calls ], [qw(watch get unwatch)],
 {
     no warnings 'redefine';
     local $Web::Session::Store::Redis::unchecked_warned;
-    local *MockTx::watch = sub {
-        push @{ $_[0]->{calls} }, ['watch'];
-        die "[watch] NOPERM User app has no permissions to run 'watch'\n";
-    };
+    local $MockTx::queueErr{watch} =
+      "NOPERM User app has no permissions to run 'watch'";
     ( $calls, $session, $warn, $err, $ret ) =
       runHash( { uid => 'dwho' }, [$curU] );
     is_deeply(
         names($calls),
         [
-            'watch',                 'get',
+            'watch id1',             'get',
             'multi',                 'set id1',
             'srem uid_other',        'hdel hidx:uid_other',
             'srem uid_dwho',         'hset hidx:uid_dwho',
@@ -1097,7 +1224,7 @@ is_deeply( [ map { $_->[0] } @$calls ], [qw(watch get unwatch)],
 {
     my $store = bless { cache => MockTx->new }, 'Web::Session::Store::Redis';
     no warnings 'redefine';
-    local *MockTx::get = sub { push @{ $_[0]->{calls} }, ['get']; $curU };
+    local *MockTx::get = sub { shift->mockGet( $curU, @_ ) };
     my $s = {
         data        => { %{ unser($readU) }, uid => 'dwho' },
         serialized  => '{}',
