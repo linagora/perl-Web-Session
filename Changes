@@ -1,6 +1,10 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
 Unreleased
+    - Patroni: a tie that wrote nothing ends with a ROLLBACK instead of a
+      COMMIT, which waited for the WAL to be flushed to disk because of the
+      row lock: reading a session no longer costs a disk write (see
+      "Unchanged sessions" in Web::Session::Patroni)
     - Security: Web::Session::Generate::SHA256 no longer falls back to a
       predictable session ID (derived from time, rand() and the PID) when the
       system random source can't be read: creating the session dies instead
