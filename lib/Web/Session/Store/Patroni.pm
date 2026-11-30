@@ -237,8 +237,10 @@ sub _try {
     return $res;
 }
 
-# Writes are recorded: a tie that wrote nothing ends with a ROLLBACK (see
-# DESTROY)
+# Writes are recorded in $self->{written} (unset until the first one): a tie
+# that wrote nothing ends with a ROLLBACK (see DESTROY). It is kept when
+# _try() reconnects: the statement that failed is run again on the new
+# connection, the write still has to be committed
 sub insert {
     my $self = shift;
     my $res  = $self->_try( 'insert', @_ );
