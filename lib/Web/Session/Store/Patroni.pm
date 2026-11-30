@@ -52,6 +52,15 @@ sub connection {
           _buildDataSource( $originalDataSource, $cache->{leader} );
     }
 
+    # No leader known, or known for too long: asked to the API before
+    # connecting. The DataSource given may point to a replica (the former
+    # primary after a failover): connecting there would make the first
+    # statement of the tie fail, then the API be asked anyway. If the API
+    # can't answer, the DataSource given is used (see checkMaster())
+    elsif ( $session->{args}->{PatroniUrl} || $session->{args}->{patroniUrl} ) {
+        $self->checkMaster( $session->{args} );
+    }
+
     #the programmer has to tell us what commit policy to use
     my $commit = $session->{args}->{Commit} // 1;
 
