@@ -1009,7 +1009,7 @@ Apache::Session::Store
 =head1 SYNOPSIS
 
  use Web::Session::Redis;
- 
+
  tie %hash, 'Web::Session::Redis', $id, {
     # optional: default to localhost
     server => '127.0.0.1:6379',

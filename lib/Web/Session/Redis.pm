@@ -781,7 +781,7 @@ Apache::Session::Redis
        # Web::Session::Store::Redis
        # utimeOffset => 79200,
   };
-  
+
   # Use it like Apache::Session
   my %session;
   tie %session, 'Web::Session::Redis', $id, $args;
@@ -789,7 +789,7 @@ Apache::Session::Redis
   $session{mail} = 'me@me.com';
   $session{unindexedField} = 'zz';
   untie %session;
-  
+
   # Web::Session add some global class methods
   #
   # 1) search on a field (indexed or not)

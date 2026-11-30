@@ -110,9 +110,9 @@ Web::Session::Store::Cassandra - Store persistent data in a Cassandra database
 =head1 SYNOPSIS
 
   use Web::Session::Store::Cassandra;
-  
+
   my $store = new Web::Session::Store::Cassandra;
-  
+
   $store->insert($ref);
   $store->update($ref);
   $store->materialize($ref);
