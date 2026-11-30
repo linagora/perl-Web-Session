@@ -3,7 +3,7 @@ package Web::Session::Generate::SHA256;
 use strict;
 use Crypt::URandom;
 
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 sub generate {
     my $session = shift;

@@ -8,7 +8,7 @@ use Apache::Session::Store::Postgres;
 
 our @ISA =
   qw(Web::Session::Store::DBI Apache::Session::Store::Postgres);
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 # A pool of connections, per process and per data source (DataSource +
 # UserName), lent to one store at a time: two sessions tied together (a
@@ -341,7 +341,9 @@ sub DESTROY {
     _giveBack($self);
 }
 
-package Web::Session::Store::Postgres::Loan;
+# Internal class, kept out of the CPAN index by the line break
+package    # hide
+  Web::Session::Store::Postgres::Loan;
 
 sub DESTROY {
     Web::Session::Store::Postgres::_giveBack( $_[0] );

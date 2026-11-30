@@ -4,7 +4,7 @@ use strict;
 use JSON;
 use Scalar::Util ();
 
-our $VERSION = '1.1.0';
+our $VERSION = '1.2.0';
 
 # Key of the session object holding the result of update(), see "DESCRIPTION"
 use constant STATUS => 'web_session_redis_update';
@@ -1009,7 +1009,7 @@ Apache::Session::Store
 =head1 SYNOPSIS
 
  use Web::Session::Redis;
- 
+
  tie %hash, 'Web::Session::Redis', $id, {
     # optional: default to localhost
     server => '127.0.0.1:6379',
