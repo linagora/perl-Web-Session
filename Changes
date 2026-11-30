@@ -16,22 +16,18 @@ Unreleased
       it was used less than 30 seconds ago and the server didn't close it,
       saving a round trip per session access (see "PERSISTENT DATABASE
       CONNECTIONS" in Web::Session)
-    - Redis: fewer round trips: a new session and its index entries are
-      written together, the index entries of an update are replaced in one
-      round trip, a session is deleted in one round trip (see
+    - Redis: fewer round trips. A new session is written once, at untie,
+      with its index entries, in one round trip (instead of an empty session
+      at tie, then a checked update); until its untie, other processes can't
+      read it. An update and its index entries are written by one Lua
+      script; a session is deleted in one round trip. No proxy spreading
+      keys between Redis servers must stand in front of Redis (see
       Web::Session::Store::Redis)
-    - Redis: a new session is written once, at untie, in one round trip
-      (instead of an empty session at tie, then a checked update); until its
-      untie, other processes can't read it (see Web::Session::Store::Redis)
     - Redis, with reuse: a connection broken by a restart of Redis, a
       network failure or a Sentinel failover is replaced by a new one,
       instead of making every following session fail until the process
       restarts; the database is selected once, not at each tie (see
       "PERSISTENT CONNECTION" in Web::Session::Redis)
-    - Redis: the index entries of an update are replaced by the Lua script
-      that writes the session, in the same round trip; no proxy spreading
-      keys between Redis servers must be used (see
-      Web::Session::Store::Redis)
 
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
