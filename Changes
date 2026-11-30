@@ -1,5 +1,11 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
+Unreleased
+    - Security: Web::Session::Generate::SHA256 no longer falls back to a
+      predictable session ID (derived from time, rand() and the PID) when the
+      system random source can't be read: creating the session dies instead
+      (see Web::Session::Generate::SHA256)
+
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
       and their index entries expire at _utime + utimeOffset (persistent
