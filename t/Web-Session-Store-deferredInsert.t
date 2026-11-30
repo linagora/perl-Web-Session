@@ -7,12 +7,17 @@ use Test::More;
 
 plan skip_all => 'DBI is needed' unless eval { require DBI; 1 };
 
-our @sql;
+our ( @sql, @binds, $fail );
 
 package FakeSth;
 sub new        { my ( $class, $sql ) = @_; bless { sql => $sql }, $class }
-sub bind_param { }
-sub execute    { push @main::sql, $_[0]->{sql}; 1 }
+sub bind_param { $_[0]->{binds}->[ $_[1] - 1 ] = $_[2] }
+sub execute {
+    die "Deadlock found\n" if ( $main::fail and $main::fail-- );
+    push @main::sql,   $_[0]->{sql};
+    push @main::binds, [ @{ $_[0]->{binds} || [] } ];
+    1;
+}
 sub finish     { }
 sub rows       { 1 }
 sub fetchrow_arrayref { undef }
@@ -96,6 +101,29 @@ foreach my $class (@stores) {
         my $store = $class->new;
         $store->insert( session( Handle => FakeDbh->new ) );
         is( scalar(@sql), 1, "$name: caller's Handle, inserted at tie" );
+    }
+
+    # A failed INSERT is tried again when the store is freed, with the data
+    # of the failed save, not those of the tie
+    @sql = @binds = ();
+    {
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        {
+            my $store = $class->new;
+            my $s     = session();
+            $store->insert($s);
+            $s->{data}->{uid} = 'dwho';
+            $s->{serialized} = '{"_session_id":"id1","uid":"dwho"}';
+            local $fail = 1;
+            ok( !eval { $store->update($s); 1 },
+                "$name: failed INSERT, update() dies" );
+        }
+        is( scalar(@sql), 1, "$name: failed INSERT, tried again when freed" );
+        is( $binds[0]->[1], '{"_session_id":"id1","uid":"dwho"}',
+            "$name: tried again with the data of the failed save" );
+        is( $binds[0]->[0], 'id1', "$name: under the id of the tie" );
+        is_deeply( \@warnings, [], "$name: written, no warning" );
     }
 }
 

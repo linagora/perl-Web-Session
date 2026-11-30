@@ -374,6 +374,14 @@ sub _insertPending {
     # If it didn't, an UPDATE would match no row; an INSERT under the
     # current id would create a session under another id
     my $id = $pending->{data}->{_session_id};
+
+    # If the INSERT fails, the store tries it again when it is freed: with the
+    # data of this save, not those of the tie (an empty session)
+    $pending->{serialized} = $session->{serialized};
+    $pending->{data}       = {
+        ( map { ( $_ => $session->{data}->{$_} ) } @{ $pending->{args}->{Index} } ),
+        _session_id => $id,
+    };
     $self->_insertNow(
         {
             %$session,

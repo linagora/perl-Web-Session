@@ -344,8 +344,8 @@ session is tied: an unreachable database still makes the tie fail. When the
 id of the new session is given by the caller (C<setId>, as Lemonldap::NG
 does), the tie checks that no session has it, and dies if one does. If the
 C<INSERT> fails at untie, L<Apache::Session> doesn't propagate the error (an
-explicit C<save()> dies): it is tried again when the store is freed, with a
-warning if it fails again.
+explicit C<save()> dies): it is tried again, with the data of that save, when
+the store is freed, with a warning if it fails again.
 
 With a C<Handle> given by the caller, the session is inserted at tie and
 updated at untie.
