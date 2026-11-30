@@ -34,7 +34,8 @@ plan skip_all => 'Redis module is needed' unless eval "require $class";
     sub _queue {
         my ( $self, $cmd, $key, $member, $cb ) = @_;
         push @log, "$cmd $key" . ( defined $member ? " $member" : '' );
-        die "Not connected to any server\n" if ( $croak and $cmd eq $croak );
+        die "Not connected to any server\n"
+          if ( $croak and ( $cmd eq $croak or "$cmd $key" eq $croak ) );
         my $e = $err{"$cmd $key"};
         push @{ $self->{cbs} }, sub { $e ? $cb->( undef, $e ) : $cb->(1) };
     }
@@ -61,6 +62,7 @@ my $old  = time - 100000;
 my $args = { Index => 'uid' };
 
 sub reset_data {
+    $fake->{cbs}    = [];
     @FakeScan::log  = ();
     %FakeScan::err  = ();
     $FakeScan::croak = undef;
@@ -117,17 +119,61 @@ $FakeScan::err{"srem uid_ua"} = 'WRONGTYPE Operation against a key';
         'Index entry not removed: warning' );
 }
 
-# A DEL refused (replica after a failover): the purge stops, false status,
-# sessions deleted before counted
+# A read-only replica (after a failover) refuses all writes, the index
+# entries first: the purge stops, false status, sessions deleted before
+# counted
 reset_data();
-$FakeScan::err{"del $d"} = "READONLY You can't write against a read only replica.";
+$FakeScan::err{$_} = "READONLY You can't write against a read only replica."
+  foreach ( "srem uid_ud", "del $d" );
+{
+    my $stderr = '';
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    local *STDERR;
+    open STDERR, '>', \$stderr;
+    @r = $class->deleteIfLowerThan( $args, $rule );
+    is_deeply( \@r, [ 0, 1 ], 'Read-only replica: false status, 1 deleted before' );
+    like( $stderr, qr/READONLY/, 'Read-only replica: error printed' );
+    ok( !grep( { $_ eq "del $d" } @FakeScan::log ), 'Read-only replica: no DEL' );
+    is_deeply( \@warnings, [], 'Read-only replica: not an index cleanup failure' );
+}
+
+# Only the DEL refused (ACL)
+reset_data();
+$FakeScan::err{"del $d"} = "NOPERM this user has no permissions to run the 'del' command";
 {
     my $stderr = '';
     local *STDERR;
     open STDERR, '>', \$stderr;
     @r = $class->deleteIfLowerThan( $args, $rule );
     is_deeply( \@r, [ 0, 1 ], 'DEL refused: false status, 1 deleted before' );
-    like( $stderr, qr/READONLY/, 'DEL refused: error printed' );
+    like( $stderr, qr/NOPERM/, 'DEL refused: error printed' );
+}
+
+# Connection lost after some DEL were sent: their answers are counted
+reset_data();
+$FakeScan::data{$b} = qq'{"_session_id":"$b","uid":"ub","_utime":$old}';
+$FakeScan::croak = "del $b";
+{
+    my $stderr = '';
+    local *STDERR;
+    open STDERR, '>', \$stderr;
+    @r = $class->deleteIfLowerThan( $args, $rule );
+    is_deeply( \@r, [ 0, 1 ], 'Connection lost midway: DEL sent before counted' );
+    like( $stderr, qr/Not connected/, 'Connection lost midway: error printed' );
+    is_deeply( $fake->{cbs}, [], 'Connection lost midway: answers read' );
+}
+
+# An empty value is not a session
+reset_data();
+$FakeScan::data{'e' x 64} = '';
+{
+    my $stderr = '';
+    local *STDERR;
+    open STDERR, '>', \$stderr;
+    $all = $class->get_key_from_all_sessions($args);
+    is_deeply( [ sort keys %$all ], [ $a, $b, $c, $d ], 'Empty value skipped' );
+    is( $stderr, '', 'Empty value skipped silently' );
 }
 
 # Connection lost while sending

@@ -31,16 +31,16 @@ It has been written to increase the performance of
 
 ## Backends
 
-| Database   | Module                                              |
-|------------|-----------------------------------------------------|
+| Database   | Module                                                                            |
+| ---------- | --------------------------------------------------------------------------------- |
 | PostgreSQL | `Web::Session::PgJSON` (alias: `Web::Session::Postgres`), `Web::Session::Patroni` |
-| MySQL      | `Web::Session::MySQLJSON` (alias: `Web::Session::MySQL`) |
-| MariaDB    | `Web::Session::MariaDBJSON` (alias: `Web::Session::MariaDB`) |
-| SQLite     | `Web::Session::SQLite`                              |
-| Redis      | `Web::Session::Redis`                               |
-| Cassandra  | `Web::Session::Cassandra`                           |
-| LDAP       | `Web::Session::LDAP`                                |
-| Files      | `Web::Session::File`                                |
+| MySQL      | `Web::Session::MySQLJSON` (alias: `Web::Session::MySQL`)                          |
+| MariaDB    | `Web::Session::MariaDBJSON` (alias: `Web::Session::MariaDB`)                      |
+| SQLite     | `Web::Session::SQLite`                                                            |
+| Redis      | `Web::Session::Redis`                                                             |
+| Cassandra  | `Web::Session::Cassandra`                                                         |
+| LDAP       | `Web::Session::LDAP`                                                              |
+| Files      | `Web::Session::File`                                                              |
 
 Read the documentation of the chosen module to create the table and the
 indexes: `perldoc Web::Session::PgJSON`, for example.
@@ -79,24 +79,24 @@ pages, sessions in PostgreSQL), with only the PostgreSQL session store
 changed from Apache::Session::Browseable to the connection pool of
 Web::Session:
 
-|                                  | Apache::Session::Browseable | Web::Session |
-|----------------------------------|-----------------------------|--------------|
-| PostgreSQL connections opened    | 10,282 (one per tied session) | almost none (pool)          |
-| PostgreSQL CPU                   | 52% of a core               | 9% of a core |
-| Login, median / 99th percentile  | 189 ms / 249 ms             | 127 ms / 166 ms |
+|                                 | Apache::Session::Browseable   | Web::Session       |
+| ------------------------------- | ----------------------------- | ------------------ |
+| PostgreSQL connections opened   | 10,282 (one per tied session) | almost none (pool) |
+| PostgreSQL CPU                  | 52% of a core                 | 9% of a core       |
+| Login, median / 99th percentile | 189 ms / 249 ms               | 127 ms / 166 ms    |
 
 Access to one session (tie, read or write, untie) by one process, with the
 database on the same host (Docker), a 60-key session and 3 indexed fields
 for Redis, in microseconds (Apache::Session::Browseable 1.3.19 →
 Web::Session):
 
-| Backend           | create        | read        | update        |
-|-------------------|---------------|-------------|---------------|
-| PgJSON            | 6,200 → 190   | 5,900 → 130 | 6,300 → 240   |
-| Patroni           | 6,700 → 1,000 | 6,200 → 150 | 6,600 → 990   |
-| MySQLJSON         | 4,800 → 2,200 | 440 → 160   | unchanged (one commit) |
-| Redis, `reuse`    | 300 → 120     | 120 → 85    | 290 → 145     |
-| Redis             | 430 → 270     | unchanged   | 410 → 310     |
+| Backend        | create        | read        | update                 |
+| -------------- | ------------- | ----------- | ---------------------- |
+| PgJSON         | 6,200 → 190   | 5,900 → 130 | 6,300 → 240            |
+| Patroni        | 6,700 → 1,000 | 6,200 → 150 | 6,600 → 990            |
+| MySQLJSON      | 4,800 → 2,200 | 440 → 160   | unchanged (one commit) |
+| Redis, `reuse` | 300 → 120     | 120 → 85    | 290 → 145              |
+| Redis          | 430 → 270     | unchanged   | 410 → 310              |
 
 Apache::Session::Browseable opens a PostgreSQL connection for each tied
 session; Web::Session keeps them in a pool and saves the `ping`, the
@@ -108,6 +108,25 @@ pipelined, and with `reuse` the database is selected once. On a real
 network, each round trip saved weighs more than on one host. Web::Session's
 Redis updates also check for concurrent updates and merge them, which
 Apache::Session::Browseable doesn't.
+
+Searches and purge on 100,000 Redis sessions (the 9 indexed fields of a
+production LemonLDAP::NG), Redis on the same host, in seconds:
+
+| Class method                                                | Apache::Session::Browseable | Web::Session |
+| ----------------------------------------------------------- | --------------------------- | ------------ |
+| `get_key_from_all_sessions()`                               | 8.9                         | 1.2          |
+| `searchOn()`, field not indexed                             | 8.8                         | 1.1          |
+| `searchOnExpr()`, indexed field                             | 0.66                        | 0.05         |
+| `deleteIfLowerThan()` (LLNG purge, 50,000 sessions deleted) | 18.2                        | 2.9          |
+| `searchLt()`                                                | not available               | 1.6          |
+
+Apache::Session::Browseable sends a `TYPE` and a `GET` for each key, then
+a command for each index entry and for each session to delete, one at a
+time: about 480,000 round trips for this purge. Web::Session reads 1,000
+keys per `SCAN` with `MGET` and pipelines the deletions: a few hundred round
+trips. With 0.3 ms per
+round trip on a real network, that purge would take about 2 minutes 30
+seconds with Apache::Session::Browseable instead of a few seconds.
 
 ## Migrating from Apache::Session::Browseable
 
