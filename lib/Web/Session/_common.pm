@@ -9,7 +9,8 @@ our $VERSION = '1.1.0';
 # 1..1_000_000 fall back to the default (a huge value would break LIMIT)
 our $BatchSize = 1000;
 
-# See _lazyPing()
+# Seconds during which a connection used is taken as alive if its socket has
+# nothing to read, see _lazyPing() (and _usable() in Store/Postgres.pm)
 our $PING_AFTER = 30;
 our %CALLBACKS  = ( ping => \&_lazyPing );
 
@@ -26,10 +27,11 @@ our %CALLBACKS  = ( ping => \&_lazyPing );
 # its own connect_cached() cache: a handle is never shared between threads.
 # A store connected before a fork is handled by _forgetInheritedHandle() in
 # Store/DBI.pm
-# - Callbacks: see _lazyPing()
+# - Callbacks, HandleError: see _lazyPing()
 sub _forkSafeAttr {
     my ( $class, $attr ) = @_;
     return {
+        HandleError => \&_pingNext,
         %$attr,
         AutoInactiveDestroy => 1,
         private_ws_pid      => $$,
@@ -45,7 +47,11 @@ sub _forkSafeAttr {
 # dropped the connection without a word) and a driver without socket (SQLite)
 # are pinged. Callbacks of DBI: when the callback undefines $_, ping() is not
 # called and the callback returns its result. The hash is the same for every
-# handle, as connect_cached() keys its cache with the attributes
+# handle, as connect_cached() keys its cache with the attributes.
+# A connection lost without a word (NAT, firewall, frozen server) keeps a
+# quiet socket: the query fails. The HandleError of the handle (inherited by
+# its statement handles) then makes the next reuse ping it, so that
+# connect_cached() replaces it at once
 sub _lazyPing {
     my ($dbh) = @_;
     my $last = $dbh->{private_ws_seen};
@@ -57,6 +63,14 @@ sub _lazyPing {
         and _quietSocket($dbh) );
     undef $_;
     return 1;
+}
+
+# HandleError, see _lazyPing(). Returns false: RaiseError still applies
+sub _pingNext {
+    my ( undef, $h ) = @_;
+    my $dbh = ( $h->{Type} // '' ) eq 'st' ? $h->{Database} : $h;
+    $dbh->{private_ws_seen} = undef if ($dbh);
+    return 0;
 }
 
 # Socket of a connection to a database server, per driver

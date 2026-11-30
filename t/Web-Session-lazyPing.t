@@ -1,5 +1,6 @@
 use strict;
 use warnings;
+no warnings 'once';
 use Socket;
 use Test::More;
 
@@ -68,6 +69,35 @@ is( skipped($dbh), 0, 'Inactive handle: pinged' );
 $dbh = FakeDbh->new( mysql_sockfd => -1 );
 skipped($dbh);
 is( skipped($dbh), 0, 'No socket: pinged' );
+
+# After an error (a connection lost without a word keeps a quiet socket), the
+# next reuse pings the handle
+socketpair( my $mine2, my $server2, AF_UNIX, SOCK_STREAM, PF_UNSPEC ) or die $!;
+$dbh = FakeDbh->new( mysql_sockfd => fileno($mine2) );
+skipped($dbh);
+is( skipped($dbh), 1, 'Before an error: not pinged' );
+Web::Session::_common::_pingNext( 'Lost connection', $dbh );
+is( skipped($dbh), 0, 'After an error of the handle: pinged' );
+is( skipped($dbh), 1, 'Then not pinged anymore' );
+Web::Session::_common::_pingNext( 'Lost connection',
+    { Type => 'st', Database => $dbh } );
+is( skipped($dbh), 0, 'After an error of a statement: pinged' );
+
+SKIP: {
+    skip 'DBD::SQLite is needed', 3
+      unless eval { require DBI; require DBD::SQLite; 1 };
+    my $attr = sub {
+        Web::Session::_common->_forkSafeAttr(
+            { RaiseError => 1, PrintError => 0, @_ } );
+    };
+    my $h = DBI->connect_cached( 'dbi:SQLite::memory:', '', '', $attr->() );
+    $h->{private_ws_seen} = time;
+    ok( !eval { $h->do('SELECT * FROM missing'); 1 }, 'Failed query: dies' );
+    is( $h->{private_ws_seen}, undef, 'Failed query: next reuse pings' );
+    my $own = sub { 1 };
+    is( $attr->( HandleError => $own )->{HandleError},
+        $own, "Caller's HandleError kept" );
+}
 
 # The callbacks are the same hash for every handle: connect_cached() keys its
 # cache with the attributes
