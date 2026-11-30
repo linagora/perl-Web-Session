@@ -831,9 +831,9 @@ C<sentinels>:
 restarted, network failure, read timeout) or because a Sentinel failover left
 it on a read-only replica (C<READONLY>), the connection is forgotten and the
 next tie opens a new one (with Sentinel, to the new primary). The read of an
-existing session is tried again at once on a new connection, so it succeeds
-if Redis is back; a write is not tried again: its error is raised, as it may
-have been done.
+existing session and the write of a new one (same id, same data) are tried
+again at once on a new connection, so they succeed if Redis is back; an
+update is not tried again: its error is raised, as it may have been done.
 
 =back
 

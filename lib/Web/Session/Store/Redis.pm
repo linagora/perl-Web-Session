@@ -17,7 +17,7 @@ our $MAX_TRIES = 5;
 
 our $redis;
 our %reused_connections;
-my %selected;    # reuse key => [ refaddr of the connection, database ]
+our %selected;    # reuse key => [ refaddr of the connection, database ]
 
 # A reused connection that lost its server (Redis restarted, network
 # failure) stays broken unless the client reconnects by itself (reconnect
@@ -27,8 +27,9 @@ my %selected;    # reuse key => [ refaddr of the connection, database ]
 # connected to a read-only replica. So when an operation fails with such an
 # error, the connection is forgotten and the next tie opens a new one
 # (Sentinel giving the new primary). A read is tried again at once on a new
-# connection: it changes nothing. A write is not: the error is raised, as the
-# write may have been done.
+# connection: it changes nothing; so is the write of a new session: same id,
+# same data. An update is not: the error is raised, as the update may have
+# been done.
 # The messages of Redis.pm and Redis::Fast are in English whatever the locale;
 # only the system error that may follow them is translated. READONLY is a
 # reply of the server
@@ -349,10 +350,14 @@ sub insert {
               qw(_session_id _utime _session_kind), @$index
         },
         serialized => $session->{serialized},
-        args       => {
+        # The arguments open a new connection if the reused one is broken
+        # (see $CONNECTION_ERROR); objects are left out
+        args => {
+            (
+                map { ( $_ => $args->{$_} ) }
+                  grep { !Scalar::Util::blessed( $args->{$_} ) } keys %$args
+            ),
             Index => [@$index],
-            map { ( $_ => $args->{$_} ) }
-              grep { exists $args->{$_} } qw(TTL utimeOffset reuse)
         },
         pid => $$,
     };
@@ -381,8 +386,7 @@ sub _writePending {
     my ( $self, $pending ) = @_;
     return if ( $pending->{pid} != $$ );
     local $@;
-    return if ( eval { $self->_write($pending); 1 } );
-    $self->_forgetBroken( $pending->{args}, $@ );
+    return if ( eval { $self->_retried( $pending, \&_write ); 1 } );
     warn "Web::Session: unable to store new session "
       . "$pending->{data}->{_session_id}: $@";
 }
@@ -840,17 +844,28 @@ sub _removeSession {
 # Errors of a reused connection, see $CONNECTION_ERROR
 sub materialize {
     my ( $self, $session ) = @_;
+    return $self->_retried( $session, \&_read );
+}
+
+# The write of a new session is tried again at once on a new connection: it
+# writes the same data under the same id. An update is not (see
+# $CONNECTION_ERROR)
+sub update {
+    my ( $self, $session ) = @_;
+    return $self->_retried( $session, \&_updateSession )
+      if ( $self->{pending} );
+    return $self->_onConnection( $session, \&_updateSession );
+}
+
+# Runs $code; on a connection error, runs it again once on a new connection
+sub _retried {
+    my ( $self, $session, $code ) = @_;
     my $res;
-    return $res if ( eval { $res = $self->_read($session); 1 } );
+    return $res if ( eval { $res = $self->$code($session); 1 } );
     my $err = $@;
     die $err unless ( $self->_forgetBroken( $session->{args}, $err ) );
     $self->{cache} = ref($self)->_getRedis( $session->{args} );
-    return $self->_read($session);
-}
-
-sub update {
-    my ( $self, $session ) = @_;
-    return $self->_onConnection( $session, \&_updateSession );
+    return $self->_onConnection( $session, $code );
 }
 
 sub remove {
@@ -878,6 +893,7 @@ sub _forgetBroken {
       unless ( Scalar::Util::refaddr($cached) ==
         Scalar::Util::refaddr( $self->{cache} ) );
     delete $reused_connections{$key};
+    delete $selected{$key};
     return 1;
 }
 
@@ -928,8 +944,12 @@ sub _getRedis {
     $redisObj->select($db) if ( defined $db );
     if ($key) {
         $reused_connections{$key} = $redisObj;
-        $selected{$key} = [ Scalar::Util::refaddr($redisObj), $db ]
-          if ( defined $db );
+        if ( defined $db ) {
+            $selected{$key} = [ Scalar::Util::refaddr($redisObj), $db ];
+        }
+        else {
+            delete $selected{$key};
+        }
     }
     return $redisObj;
 }
