@@ -675,6 +675,186 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
     is( scalar( @{ $r->{calls} } ), 1, 'end of program: written once' );
 }
 
+# A reused connection broken (Redis restarted, failover) is forgotten; a
+# read is tried again at once on a new connection
+{
+    no warnings qw(redefine once);
+    my @new;
+    local *Web::Session::Store::Redis::_getRedis = sub {
+        my $r = MockRedis->new( get => '{}' );
+        push @new, $r;
+        $Web::Session::Store::Redis::reused_connections{ $_[1]->{reuse} } = $r
+          if ( $_[1]->{reuse} );
+        return $r;
+    };
+    my $broken = sub {
+        my ( $msg, %args ) = @_;
+        my $r = MockRedis->new(
+            map { ( $_ => sub { die "$msg\n" } ) } qw(get set eval sadd del)
+        );
+        $Web::Session::Store::Redis::reused_connections{ $args{reuse} } = $r
+          if ( $args{reuse} );
+        my $store = bless { cache => $r }, 'Web::Session::Store::Redis';
+        my $s     = {
+            data       => { _session_id => 'id1' },
+            serialized => '{}',
+            args       => { %args },
+        };
+        return ( $store, $s, $r );
+    };
+    local %Web::Session::Store::Redis::reused_connections;
+
+    my ( $store, $s, $r ) =
+      $broken->( 'Not connected to any server', reuse => 'k' );
+    is( $store->materialize($s), '{}', 'Broken connection: read again' );
+    is( scalar(@new), 1, 'Broken connection: one new connection' );
+    is( $store->{cache}, $new[0], 'Broken connection: store uses it' );
+    is( $Web::Session::Store::Redis::reused_connections{k},
+        $new[0], 'Broken connection: reused next time' );
+
+    @new = ();
+    ( $store, $s, $r ) = $broken->(
+        '[get] Error while reading from Redis server: Resource temporarily '
+          . 'unavailable',
+        reuse => 'k'
+    );
+    ok( eval { $store->materialize($s); 1 }, 'Read timeout: read again' );
+
+    ( $store, $s, $r ) = $broken->(
+        "[eval] READONLY You can't write against a read only replica.",
+        reuse => 'k'
+    );
+    $s->{ Web::Session::Store::Redis::READ() } = '{}';
+    ok( !eval { $store->update($s); 1 }, 'Failover: write not retried' );
+    like( $@, qr/READONLY/, 'Failover: error raised' );
+    is_deeply( [ map { $_->[0] } @{ $r->{calls} } ],
+        ['eval'], 'Failover: no fallback without Lua' );
+    ok( !exists $Web::Session::Store::Redis::reused_connections{k},
+        'Failover: connection forgotten' );
+
+    ( $store, $s, $r ) = $broken->( 'Not connected to any server', reuse => 'k' );
+    ok( !eval { $store->remove($s); 1 }, 'Broken connection: remove dies' );
+    ok( !exists $Web::Session::Store::Redis::reused_connections{k},
+        'Broken connection, remove: connection forgotten' );
+
+    ( $store, $s, $r ) =
+      $broken->( 'WRONGTYPE Operation against a key', reuse => 'k' );
+    ok( !eval { $store->materialize($s); 1 }, 'Other error: raised' );
+    is( $Web::Session::Store::Redis::reused_connections{k},
+        $r, 'Other error: connection kept' );
+
+    @new = ();
+    ( $store, $s, $r ) = $broken->('Not connected to any server');
+    ok( !eval { $store->materialize($s); 1 },
+        'Not reused: error raised, no new connection' );
+    is( scalar(@new), 0, 'Not reused: not read again' );
+
+    # The connection of another store is not forgotten
+    ( $store, $s, $r ) = $broken->( 'Not connected to any server', reuse => 'k' );
+    my $other = MockRedis->new;
+    $Web::Session::Store::Redis::reused_connections{k} = $other;
+    ok( !eval { $store->update($s); 1 }, 'Another connection reused: dies' );
+    is( $Web::Session::Store::Redis::reused_connections{k},
+        $other, 'Another connection reused: kept' );
+
+    # A new session written when the store is freed
+    {
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        ( $store, $s, $r ) =
+          $broken->( 'Not connected to any server', reuse => 'k' );
+        $store->insert($s);
+        undef $store;
+        like( $warnings[0] // '', qr/unable to store new session id1/,
+            'New session, broken connection: warning' );
+        ok( !exists $Web::Session::Store::Redis::reused_connections{k},
+            'New session, broken connection: connection forgotten' );
+    }
+}
+
+# Connection errors of Redis.pm and Redis::Fast: English messages whatever
+# the locale, followed by a system error that may be translated
+{
+    no warnings 'once';
+    my $re = $Web::Session::Store::Redis::CONNECTION_ERROR;
+    foreach (
+        '[get] Not connected to any server, ',
+        'Not connected to any server at Redis.pm line 993.',
+        'Could not connect to Redis server at 10.0.0.1:6379: Connexion refusée',
+        'Could not write to Redis server: Relais brisé (pipe)',
+        '[get] Error while reading from Redis server: Ressource temporairement '
+          . 'non disponible, ',
+        'Error while reading from Redis server: Connection reset by peer',
+        'EOF from server',
+        'Redis server closed connection',
+        "[eval] READONLY You can't write against a read only replica., ",
+      )
+    {
+        like( $_, $re, "Connection error: $_" );
+    }
+    foreach (
+        '[sadd] WRONGTYPE Operation against a key holding the wrong kind',
+        "[eval] NOPERM this user has no permissions to run the 'eval' command",
+        "[hexpire] ERR unknown command 'hexpire'",
+        '[set] OOM command not allowed when used memory > maxmemory',
+        'Object does not exist in data store.',
+      )
+    {
+        unlike( $_, $re, "Not a connection error: $_" );
+    }
+}
+
+# A reused connection keeps the database it selected
+{
+    package FakeClient;
+    our ( @selects, $new, $broken );
+    sub new { $new++; bless {}, shift }
+    sub select {
+        push @selects, $_[1];
+        die "[SELECT] Not connected to any server, \n" if ( $broken );
+        1;
+    }
+}
+{
+    no warnings 'once';
+    local $Web::Session::Store::Redis::redis = 'FakeClient';
+    local %Web::Session::Store::Redis::reused_connections;
+    my $get = sub { Web::Session::Store::Redis->_getRedis( {@_} ) };
+    local ( @FakeClient::selects, $FakeClient::new );
+    my $c = $get->( reuse => 'db', database => 2 );
+    $get->( reuse => 'db', database => 2 ) for 1 .. 3;
+    is_deeply( \@FakeClient::selects, [2], 'Reused: one SELECT' );
+    is( $get->( reuse => 'db', database => 3 ), $c, 'Other database: same' );
+    is_deeply( \@FakeClient::selects, [ 2, 3 ], 'Other database: SELECT' );
+    $get->( reuse => 'db' );
+    is( scalar(@FakeClient::selects), 2, 'No database: no SELECT' );
+    $get->( database => 2 ) for 1 .. 2;
+    is( scalar(@FakeClient::selects), 4, 'Not reused: SELECT each time' );
+
+    {
+        local $FakeClient::broken = 1;
+        ok( !eval { $get->( reuse => 'db', database => 2 ); 1 },
+            'Broken and new connection fails: error raised' );
+    }
+    @FakeClient::selects = ();
+    $FakeClient::new     = 0;
+    {
+        my $n = 0;
+        no warnings 'redefine';
+        local *FakeClient::select = sub {
+            push @FakeClient::selects, $_[1];
+            die "[SELECT] Not connected to any server, \n" unless ( $n++ );
+            1;
+        };
+        $Web::Session::Store::Redis::reused_connections{db} = $c;
+        my $d = $get->( reuse => 'db', database => 4 );
+        isnt( $d, $c, 'Broken at SELECT: replaced' );
+        is( $FakeClient::new, 1, 'Broken at SELECT: one new connection' );
+        is( $Web::Session::Store::Redis::reused_connections{db},
+            $d, 'Broken at SELECT: new one reused' );
+    }
+}
+
 # HEXPIRE support is checked once per server
 {
 

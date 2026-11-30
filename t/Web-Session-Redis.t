@@ -16,7 +16,7 @@ plan skip_all => "Redis error : $@"
     $r->flushdb();
   };
 
-plan tests => 77;
+plan tests => 80;
 
 $package = 'Web::Session::Redis';
 
@@ -382,6 +382,24 @@ is_deeply( $hash, {}, 'searchOn: index that isn\'t a set ignored' );
     untie %s;
     ok( !$r->exists($nid), 'new session deleted in its tie: not stored' );
     ok( !$r->exists('uid_gone'), 'new session deleted in its tie: not indexed' );
+}
+
+# A reused connection closed by the server (restart, failover): the next tie
+# opens a new one
+{
+    my $rargs = { %$args, reuse => 'killed' };
+    my %s;
+    tie %s, $package, undef, $rargs;
+    $s{uid} = 'reused';
+    my $rid = $s{_session_id};
+    untie %s;
+    my $cid = $Web::Session::Store::Redis::reused_connections{killed}->client_id;
+    ok( $r->client_kill( 'ID', $cid ), 'reused connection closed' );
+    ok( eval { tie %s, $package, $rid, $rargs; 1 },
+        'reused connection closed: session read again' )
+      or diag $@;
+    is( $s{uid}, 'reused', 'reused connection closed: data' );
+    untie %s;
 }
 
 # Index members that may belong to another application are kept, real

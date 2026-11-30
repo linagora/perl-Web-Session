@@ -17,6 +17,29 @@ our $MAX_TRIES = 5;
 
 our $redis;
 our %reused_connections;
+my %selected;    # reuse key => [ refaddr of the connection, database ]
+
+# A reused connection that lost its server (Redis restarted, network
+# failure) stays broken unless the client reconnects by itself (reconnect
+# option): Redis.pm and Redis::Fast then fail every command with "Not
+# connected to any server". After a read timeout, a late reply would be taken
+# for the one of the next command. After a Sentinel failover, it may be
+# connected to a read-only replica. So when an operation fails with such an
+# error, the connection is forgotten and the next tie opens a new one
+# (Sentinel giving the new primary). A read is tried again at once on a new
+# connection: it changes nothing. A write is not: the error is raised, as the
+# write may have been done.
+# The messages of Redis.pm and Redis::Fast are in English whatever the locale;
+# only the system error that may follow them is translated. READONLY is a
+# reply of the server
+our $CONNECTION_ERROR = qr/
+    Not\ connected\ to\ any\ server
+  | Could\ not\ (?:connect|write)\ to\ Redis\ server
+  | Error\ while\ reading\ from\ Redis\ server
+  | EOF\ from\ server
+  | Redis\ server\ closed\ connection
+  | \bREADONLY\b
+/x;
 
 BEGIN {
     $redis = 'Redis::Fast';
@@ -329,7 +352,7 @@ sub insert {
         args       => {
             Index => [@$index],
             map { ( $_ => $args->{$_} ) }
-              grep { exists $args->{$_} } qw(TTL utimeOffset)
+              grep { exists $args->{$_} } qw(TTL utimeOffset reuse)
         },
         pid => $$,
     };
@@ -360,8 +383,9 @@ sub _writePending {
     my ( $self, $pending ) = @_;
     return if ( $pending->{pid} != $$ or $pending->{tried} );
     local $@;
-    eval { $self->_write($pending); 1 }
-      or warn "Web::Session: unable to store new session "
+    return if ( eval { $self->_write($pending); 1 } );
+    $self->_forgetBroken( $pending->{args}, $@ );
+    warn "Web::Session: unable to store new session "
       . "$pending->{data}->{_session_id}: $@";
 }
 
@@ -400,7 +424,7 @@ sub _write {
 
 # Dies if the session was deleted meanwhile: a wrapper that caches it (such
 # as the local cache of Lemonldap::NG) must not keep it
-sub update {
+sub _updateSession {
     my ( $self, $session ) = @_;
     delete $session->{ +STATUS };
     if ( my $pending = $self->{pending} ) {
@@ -728,6 +752,9 @@ sub _compareAndSet {
             ( $ttl ? $ttl : '' ) );
     };
     return $res if ( ref($res) eq 'ARRAY' and !$@ );
+
+    # Lost connection or failover: not a refusal of EVAL
+    die $@ if ( $@ =~ $CONNECTION_ERROR );
     unless ($lua_warned) {
         $lua_warned = 1;
 
@@ -767,14 +794,14 @@ sub _compareAndSet {
     return $res;
 }
 
-sub materialize {
+sub _read {
     my ( $self, $session ) = @_;
     $session->{serialized} =
       $self->{cache}->get( $session->{data}->{_session_id} )
       or die 'Object does not exist in data store.';
 }
 
-sub remove {
+sub _removeSession {
     my ( $self, $session ) = @_;
 
     # Created and removed in the same tie: nothing was written, so nothing is
@@ -798,6 +825,50 @@ sub remove {
     $self->_pipeline( @cmds, [ 'del', 1, $id ] );
 }
 
+# Errors of a reused connection, see $CONNECTION_ERROR
+sub materialize {
+    my ( $self, $session ) = @_;
+    my $res;
+    return $res if ( eval { $res = $self->_read($session); 1 } );
+    my $err = $@;
+    die $err unless ( $self->_forgetBroken( $session->{args}, $err ) );
+    $self->{cache} = ref($self)->_getRedis( $session->{args} );
+    return $self->_read($session);
+}
+
+sub update {
+    my ( $self, $session ) = @_;
+    return $self->_onConnection( $session, \&_updateSession );
+}
+
+sub remove {
+    my ( $self, $session ) = @_;
+    return $self->_onConnection( $session, \&_removeSession );
+}
+
+sub _onConnection {
+    my ( $self, $session, $code ) = @_;
+    my $res;
+    return $res if ( eval { $res = $self->$code($session); 1 } );
+    my $err = $@;
+    $self->_forgetBroken( $session->{args}, $err );
+    die $err;
+}
+
+# Forgets the reused connection of this store if $err is a connection error.
+# Returns true then
+sub _forgetBroken {
+    my ( $self, $args, $err ) = @_;
+    my $key = $args->{reuse} or return 0;
+    return 0 unless ( $err =~ $CONNECTION_ERROR );
+    my $cached = $reused_connections{$key} or return 0;
+    return 0
+      unless ( Scalar::Util::refaddr($cached) ==
+        Scalar::Util::refaddr( $self->{cache} ) );
+    delete $reused_connections{$key};
+    return 1;
+}
+
 sub _getRedis {
     my $class = shift;
     my $args  = shift;
@@ -817,21 +888,37 @@ sub _getRedis {
           [ split /[,\s]+/, $args->{sentinels} ];
     }
 
-    if (    $args->{reuse}
-        and $reused_connections{ $args->{reuse} } )
-    {
-        $redisObj = $reused_connections{ $args->{reuse} };
-    }
-    else {
-        $redisObj = $redis->new( %{$args} );
-        if ( $args->{reuse} ) {
-            $reused_connections{ $args->{reuse} } = $redisObj;
-        }
-    }
+    my $key = $args->{reuse};
+    my $db  = $args->{database};
+    if ( $key and my $cached = $reused_connections{$key} ) {
 
-    # Manage database
-    $redisObj->select( $args->{database} )
-      if defined $args->{database};
+        # A reused connection stays on the database it selected (Redis.pm and
+        # Redis::Fast select it again when they reconnect): no SELECT round
+        # trip at each tie
+        my $sel = $selected{$key};
+        return $cached
+          if (
+            !defined $db
+            or (    $sel
+                and $sel->[0] == Scalar::Util::refaddr($cached)
+                and $sel->[1] eq $db )
+          );
+        if ( eval { $cached->select($db); 1 } ) {
+            $selected{$key} = [ Scalar::Util::refaddr($cached), $db ];
+            return $cached;
+        }
+        die $@ unless ( $@ =~ $CONNECTION_ERROR );
+
+        # Broken (see $CONNECTION_ERROR): replaced
+        delete $reused_connections{$key};
+    }
+    $redisObj = $redis->new( %{$args} );
+    $redisObj->select($db) if ( defined $db );
+    if ($key) {
+        $reused_connections{$key} = $redisObj;
+        $selected{$key} = [ Scalar::Util::refaddr($redisObj), $db ]
+          if ( defined $db );
+    }
     return $redisObj;
 }
 
