@@ -59,7 +59,7 @@ SKIP: {
 # values of PG_DSN): handles of the class methods and of the pool. No table
 # needed
 SKIP: {
-    skip 'PG_DSN is not set', 4 unless ( $ENV{PG_DSN} );
+    skip 'PG_DSN is not set', 6 unless ( $ENV{PG_DSN} );
     require Web::Session::PgJSON;
     my $args = {
         DataSource => $ENV{PG_DSN},
@@ -73,9 +73,12 @@ SKIP: {
         $dbh{'class methods'} =
           Web::Session::PgJSON->_classDbh( { %$args, KeepConnections => 0 } );
         $dbh{pool} = Web::Session::Store::Postgres->_lend($args)->{dbh};
+        my $store = Web::Session::Store::Postgres->new;
+        $store->connection( { args => { %$args, KeepConnections => 0 } } );
+        $dbh{'reused handle'} = $store->{dbh};
         1;
     } or diag $@;
-    foreach my $k ( 'class methods', 'pool' ) {
+    foreach my $k ( 'class methods', 'pool', 'reused handle' ) {
         my $name = $dbh{$k} ? $dbh{$k}->{Name} : '';
         is( $name, $expected, "$k: options of the DataSource" );
         my $n = () = $name =~ /connect_timeout\s*=/gi;
