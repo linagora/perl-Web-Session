@@ -5,6 +5,13 @@ Unreleased
       predictable session ID (derived from time, rand() and the PID) when the
       system random source can't be read: creating the session dies instead
       (see Web::Session::Generate::SHA256)
+    - MySQLJSON and MariaDBJSON: a new session is written once, at untie:
+      one INSERT and one commit instead of two writes; until its untie,
+      other processes can't read it (see "New sessions" in
+      Web::Session::MySQLJSON)
+    - PgJSON (connection pool): when the INSERT of a new session fails at
+      untie, it is tried again when the store is freed with the data of the
+      session, not with its empty data of the tie
 
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions

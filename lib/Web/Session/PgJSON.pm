@@ -913,7 +913,8 @@ dies if one does, as the INSERT at tie does without the pool. If another
 process inserts this id between the tie and the untie, the INSERT fails: it is
 reported as a failed update (an explicit save() dies; at untie,
 L<Apache::Session> doesn't propagate the error, DBI warns and the INSERT is
-tried again when the store is freed, with a warning if it fails again), and
+tried again, with the data of that save, when the store is freed, with a
+warning if it fails again), and
 the other session is left untouched, also when the new one is deleted in its
 tie. Until its untie, a new session can't be read nor found by another
 process.
