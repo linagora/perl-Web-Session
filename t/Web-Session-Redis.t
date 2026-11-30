@@ -16,7 +16,7 @@ plan skip_all => "Redis error : $@"
     $r->flushdb();
   };
 
-plan tests => 84;
+plan tests => 87;
 
 $package = 'Web::Session::Redis';
 
@@ -426,6 +426,28 @@ is_deeply( $hash, {}, 'searchOn: index that isn\'t a set ignored' );
       or diag $@;
     is( $s{uid}, 'reused', 'reused connection closed: data' );
     untie %s;
+}
+
+# A new session written at untie on a reused connection closed by the
+# server: written again at once on a new connection
+{
+    my $rargs = { %$args, reuse => 'broken-new' };
+    my $c = Web::Session::Store::Redis->_getRedis($rargs);
+    $r->client_kill( 'ID', $c->client_id );
+    my @warnings;
+    my $nid;
+    my $tied = eval {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        my %s;
+        tie %s, $package, undef, $rargs;
+        $nid = $s{_session_id};
+        $s{uid} = 'brokennew';
+        untie %s;
+        1;
+    };
+    ok( $tied, 'new session on a broken connection: tied' ) or diag $@;
+    ok( $r->exists($nid), 'new session on a broken connection: stored' );
+    is_deeply( \@warnings, [], 'new session on a broken connection: no warning' );
 }
 
 # Index members that may belong to another application are kept, real

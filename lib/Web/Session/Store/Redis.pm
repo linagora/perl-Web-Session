@@ -17,7 +17,7 @@ our $MAX_TRIES = 5;
 
 our $redis;
 our %reused_connections;
-my %selected;    # reuse key => [ refaddr of the connection, database ]
+our %selected;    # reuse key => [ refaddr of the connection, database ]
 
 # A reused connection that lost its server (Redis restarted, network
 # failure) stays broken unless the client reconnects by itself (reconnect
@@ -27,8 +27,9 @@ my %selected;    # reuse key => [ refaddr of the connection, database ]
 # connected to a read-only replica. So when an operation fails with such an
 # error, the connection is forgotten and the next tie opens a new one
 # (Sentinel giving the new primary). A read is tried again at once on a new
-# connection: it changes nothing. A write is not: the error is raised, as the
-# write may have been done.
+# connection: it changes nothing; so is the write of a new session: same id,
+# same data. An update is not: the error is raised, as the update may have
+# been done.
 # The messages of Redis.pm and Redis::Fast are in English whatever the locale;
 # only the system error that may follow them is translated. READONLY is a
 # reply of the server
@@ -349,10 +350,14 @@ sub insert {
               qw(_session_id _utime _session_kind), @$index
         },
         serialized => $session->{serialized},
-        args       => {
+        # The arguments open a new connection if the reused one is broken
+        # (see $CONNECTION_ERROR); objects are left out
+        args => {
+            (
+                map { ( $_ => $args->{$_} ) }
+                  grep { !Scalar::Util::blessed( $args->{$_} ) } keys %$args
+            ),
             Index => [@$index],
-            map { ( $_ => $args->{$_} ) }
-              grep { exists $args->{$_} } qw(TTL utimeOffset reuse)
         },
         pid => $$,
     };
@@ -376,15 +381,12 @@ sub _forgetPending {
 
 # A failure is reported as a warning, like a failed update at untie. A child
 # created by fork() leaves the sessions of its parent to it: the connection
-# is the parent's. A session that update() tried to write is not written
-# again with the data it had at tie: the failed write may have stored it (a
-# transaction is not rolled back when one of its commands fails)
+# is the parent's
 sub _writePending {
     my ( $self, $pending ) = @_;
-    return if ( $pending->{pid} != $$ or $pending->{tried} );
+    return if ( $pending->{pid} != $$ );
     local $@;
-    return if ( eval { $self->_write($pending); 1 } );
-    $self->_forgetBroken( $pending->{args}, $@ );
+    return if ( eval { $self->_retried( $pending, \&_write ); 1 } );
     warn "Web::Session: unable to store new session "
       . "$pending->{data}->{_session_id}: $@";
 }
@@ -432,9 +434,23 @@ sub _updateSession {
         # Written under the id the session had at tie: Lemonldap::NG's hashed
         # session store changes _session_id while the session is tied and
         # puts it back before untie
-        local $session->{data} = { %{ $session->{data} },
-            _session_id => $pending->{data}->{_session_id} };
+        my $id = $pending->{data}->{_session_id};
+
+        # If the write fails, the store tries it again when it is freed: with
+        # the data of this save, not those of the tie (an empty session that
+        # would replace what the failed write may have stored, as a
+        # transaction is not rolled back when one of its commands fails)
+        $pending->{serialized} = $session->{serialized};
+        $pending->{data}       = {
+            (
+                map { ( $_ => $session->{data}->{$_} ) }
+                  grep { exists $session->{data}->{$_} }
+                  qw(_utime _session_kind), @{ $pending->{args}->{Index} }
+            ),
+            _session_id => $id,
+        };
         $pending->{tried} = 1;
+        local $session->{data} = { %{ $session->{data} }, _session_id => $id };
         $self->_write($session);
 
         # Forgotten once written only: after a failure, a new save() writes
@@ -866,17 +882,28 @@ sub _removeSession {
 # Errors of a reused connection, see $CONNECTION_ERROR
 sub materialize {
     my ( $self, $session ) = @_;
+    return $self->_retried( $session, \&_read );
+}
+
+# The write of a new session is tried again at once on a new connection: it
+# writes the same data under the same id. An update is not (see
+# $CONNECTION_ERROR)
+sub update {
+    my ( $self, $session ) = @_;
+    return $self->_retried( $session, \&_updateSession )
+      if ( $self->{pending} );
+    return $self->_onConnection( $session, \&_updateSession );
+}
+
+# Runs $code; on a connection error, runs it again once on a new connection
+sub _retried {
+    my ( $self, $session, $code ) = @_;
     my $res;
-    return $res if ( eval { $res = $self->_read($session); 1 } );
+    return $res if ( eval { $res = $self->$code($session); 1 } );
     my $err = $@;
     die $err unless ( $self->_forgetBroken( $session->{args}, $err ) );
     $self->{cache} = ref($self)->_getRedis( $session->{args} );
-    return $self->_read($session);
-}
-
-sub update {
-    my ( $self, $session ) = @_;
-    return $self->_onConnection( $session, \&_updateSession );
+    return $self->_onConnection( $session, $code );
 }
 
 sub remove {
@@ -904,6 +931,7 @@ sub _forgetBroken {
       unless ( Scalar::Util::refaddr($cached) ==
         Scalar::Util::refaddr( $self->{cache} ) );
     delete $reused_connections{$key};
+    delete $selected{$key};
     return 1;
 }
 
@@ -954,8 +982,12 @@ sub _getRedis {
     $redisObj->select($db) if ( defined $db );
     if ($key) {
         $reused_connections{$key} = $redisObj;
-        $selected{$key} = [ Scalar::Util::refaddr($redisObj), $db ]
-          if ( defined $db );
+        if ( defined $db ) {
+            $selected{$key} = [ Scalar::Util::refaddr($redisObj), $db ];
+        }
+        else {
+            delete $selected{$key};
+        }
     }
     return $redisObj;
 }
@@ -1012,11 +1044,12 @@ child process created by C<fork()> leaves those of its parent to it), and a
 session deleted in its own tie is never written. Until its untie, a new
 session can't be read nor found by another process. The Redis connection is
 still opened when the session is tied (unless C<reuse> gives one already
-open), so an unreachable server still makes the tie fail. If the write fails,
-the session is not written again with the data it had at tie, since the
-failed write may have stored part of it; a new C<save()> writes it again,
-and deleting it deletes what was stored. With C<setId>, a session that
-already has this id is overwritten.
+open), so an unreachable server still makes the tie fail. If the write fails
+at untie (L<Apache::Session> doesn't propagate the error, an explicit
+C<save()> dies), it is tried again with the same data when the store is
+freed, with a warning if it fails again; deleting the session deletes what
+the failed write may have stored. With C<setId>, a session that already has
+this id is overwritten.
 
 The Lua script of an update also replaces the index entries of the session,
 in the same round trip and only if the session is written. So no proxy that

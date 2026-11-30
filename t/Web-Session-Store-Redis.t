@@ -400,7 +400,7 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
 {
     my $store = bless { cache => MockRedis->new },
       'Web::Session::Store::Redis';
-    created( $store, 
+    created( $store,
         {
             data       => { _session_id => 'id1', _utime => $now },
             serialized => '{}',
@@ -427,7 +427,7 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
     my $store = bless { cache => MockTx->new }, 'Web::Session::Store::Redis';
     ok(
         !eval {
-            created( $store, 
+            created( $store,
                 {
                     data => { _session_id => 'id1', uid => 'a', _utime => $now },
                     serialized => '{}',
@@ -568,22 +568,37 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
         undef $store;
         is( scalar( @{ $r->{calls} } ), 5, 'new session written: nothing left' );
 
-        # The failed write may have stored the session: the data it had at
-        # tie don't overwrite it, and remove() deletes it
+        # Tried again when the store is freed, with the data of the failed
+        # save: the tie's (an empty session) would replace what the failed
+        # write may have stored
         ( $store, $s ) =
           ( bless( { cache => $r }, 'Web::Session::Store::Redis' ), $session->() );
         $r->{res}->{sadd} = sub { die "Not connected\n" };
         $store->insert($s);
+        $s->{serialized} = '{"uid":"dwho"}';
         ok( !eval { $store->update($s) }, 'new session not written: dies' );
+        is_deeply( \@warnings, [], 'new session not written: no warning yet' );
         undef $store;
-        is( scalar( @{ $r->{calls} } ), 7,
-            'new session not written: not written again when freed' );
+        is( scalar( @{ $r->{calls} } ), 9,
+            'new session not written: tried again when freed' );
+        is_deeply(
+            $r->{calls}->[7],
+            [ 'set', 'id1', '{"uid":"dwho"}' ],
+            'new session not written: with the data of the failed save'
+        );
+        is( scalar(@warnings), 1, 'new session not written again: warning' );
+        like( $warnings[0] // '',
+            qr/unable to store new session id1: Not connected/,
+            'new session not written again: message' );
+
+        # The failed write may have stored the session: remove() deletes it
         $store = bless( { cache => $r }, 'Web::Session::Store::Redis' );
         $store->insert($s);
         eval { $store->update($s) };
         $store->remove($s);
         is( $r->{calls}->[-1]->[0], 'del', 'tried, then removed: deleted' );
-        is_deeply( \@warnings, [], 'new session not written: no warning' );
+        undef $store;
+        is( $r->{calls}->[-1]->[0], 'del', 'tried, then removed: not written' );
     }
 }
 
@@ -757,18 +772,75 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
     is( $Web::Session::Store::Redis::reused_connections{k},
         $other, 'Another connection reused: kept' );
 
-    # A new session written when the store is freed
+    # A new session is written again at once on a new connection: same data,
+    # same id. At untie and when the store is freed
     {
         my @warnings;
         local $SIG{__WARN__} = sub { push @warnings, @_ };
+        foreach my $when ( 'untie', 'store freed' ) {
+            @new = ();
+            ( $store, $s, $r ) = $broken->(
+                'Not connected to any server',
+                reuse  => 'k',
+                server => 'redis:6379'
+            );
+            $store->insert($s);
+            $s->{serialized} = '{"uid":"dwho"}';
+            if ( $when eq 'untie' ) {
+                is( $store->update($s), 1, "New session, $when: stored" );
+            }
+            undef $store;
+            is( scalar(@new), 1, "New session, $when: one new connection" );
+            is_deeply(
+                $new[0]->{calls}->[0],
+                [
+                    'set', 'id1',
+                    $when eq 'untie' ? '{"uid":"dwho"}' : '{}'
+                ],
+                "New session, $when: written on it"
+            );
+            is( $Web::Session::Store::Redis::reused_connections{k},
+                $new[0], "New session, $when: new connection reused" );
+        }
+        is_deeply( \@warnings, [], 'New session written again: no warning' );
+    }
+
+    # The pending write keeps the connection arguments, not objects (such as
+    # the object_store of Lemonldap::NG's wrapper, a cycle)
+    {
+        my $store = bless { cache => MockRedis->new },
+          'Web::Session::Store::Redis';
+        my $s = {
+            data       => { _session_id => 'id1' },
+            serialized => '{}',
+            args       => {
+                server       => 'redis:6379',
+                sentinels    => [ 's1:26379', 's2:26379' ],
+                database     => 1,
+                Index        => 'uid',
+                object_store => $store,
+            },
+        };
+        $store->insert($s);
+        my $args = $store->{pending}->{args};
+        is_deeply(
+            [ @$args{qw(server sentinels database Index)} ],
+            [ 'redis:6379', [ 's1:26379', 's2:26379' ], 1, ['uid'] ],
+            'Pending write: connection arguments kept'
+        );
+        ok( !exists $args->{object_store}, 'Pending write: objects left out' );
+        $store->_forgetPending;
+    }
+
+    # The database selected is forgotten with the connection
+    {
+        local %Web::Session::Store::Redis::selected =
+          ( k => [ 1, 2 ] );
         ( $store, $s, $r ) =
           $broken->( 'Not connected to any server', reuse => 'k' );
-        $store->insert($s);
-        undef $store;
-        like( $warnings[0] // '', qr/unable to store new session id1/,
-            'New session, broken connection: warning' );
-        ok( !exists $Web::Session::Store::Redis::reused_connections{k},
-            'New session, broken connection: connection forgotten' );
+        eval { $store->remove($s) };
+        ok( !exists $Web::Session::Store::Redis::selected{k},
+            'Broken connection: database selected forgotten' );
     }
 }
 
