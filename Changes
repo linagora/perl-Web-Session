@@ -1,5 +1,34 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
+Unreleased
+    - Security: Web::Session::Generate::SHA256 no longer falls back to a
+      predictable session ID (derived from time, rand() and the PID) when the
+      system random source can't be read: creating the session dies instead
+      (see Web::Session::Generate::SHA256)
+    - MySQLJSON and MariaDBJSON: a new session is written once, at untie:
+      one INSERT and one commit instead of two writes; until its untie,
+      other processes can't read it (see "New sessions" in
+      Web::Session::MySQLJSON)
+    - PgJSON (connection pool): when the INSERT of a new session fails at
+      untie, it is tried again when the store is freed with the data of the
+      session, not with its empty data of the tie
+    - SQL backends: a reused connection is no longer pinged at each tie when
+      it was used less than 30 seconds ago and the server didn't close it,
+      saving a round trip per session access (see "PERSISTENT DATABASE
+      CONNECTIONS" in Web::Session)
+    - Redis: fewer round trips. A new session is written once, at untie,
+      with its index entries, in one round trip (instead of an empty session
+      at tie, then a checked update); until its untie, other processes can't
+      read it. An update and its index entries are written by one Lua
+      script; a session is deleted in one round trip. No proxy spreading
+      keys between Redis servers must stand in front of Redis (see
+      Web::Session::Store::Redis)
+    - Redis, with reuse: a connection broken by a restart of Redis, a
+      network failure or a Sentinel failover is replaced by a new one,
+      instead of making every following session fail until the process
+      restarts; the database is selected once, not at each tie (see
+      "PERSISTENT CONNECTION" in Web::Session::Redis)
+
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions
       and their index entries expire at _utime + utimeOffset (persistent

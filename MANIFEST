@@ -47,6 +47,8 @@ t/Web-Session-common.t
 t/Web-Session-DBI.t
 t/Web-Session-File.t
 t/Web-Session-fork.t
+t/Web-Session-Generate-SHA256.t
+t/Web-Session-lazyPing.t
 t/Web-Session-LDAP-server.t
 t/Web-Session-LDAP.t
 t/Web-Session-lowerThan.t
@@ -83,6 +85,7 @@ t/Web-Session-searchLtGt.t
 t/Web-Session-Serialize-JSON.t
 t/Web-Session-SQLite.t
 t/Web-Session-Store-DBI.t
+t/Web-Session-Store-deferredInsert.t
 t/Web-Session-Store-File.t
 t/Web-Session-Store-fork.t
 t/Web-Session-Store-MariaDBJSON.t
