@@ -2,7 +2,7 @@
 
 [![Build Status](https://github.com/linagora/perl-Web-Session/actions/workflows/ci.yml/badge.svg)](https://github.com/linagora/perl-Web-Session/actions/workflows/ci.yml)
 
-Web::Session is a fork of
+[Web::Session](https://metacpan.org/dist/Web-Session) is a fork of
 [Apache::Session::Browseable](https://metacpan.org/dist/Apache-Session-Browseable),
 which itself extends [Apache::Session](https://metacpan.org/dist/Apache-Session):
 sessions are stored in a database and can be searched, listed and purged
@@ -74,16 +74,16 @@ Web::Session::PgJSON->deleteIfLowerThan( $args,
 
 ## Performance
 
-LemonLDAP::NG under a load test (30 requests/s of logins, logouts and portal
-pages, sessions in PostgreSQL), with only the PostgreSQL session store
-changed from Apache::Session::Browseable to the connection pool of
-Web::Session:
+[LemonLDAP::NG](https://lemonldap-ng.org/) under a load test (30 requests/s
+of logins, logouts and portal pages, sessions in PostgreSQL), with only the
+PostgreSQL session store changed from Apache::Session::Browseable to the
+connection pool of Web::Session:
 
-|                                 | Apache::Session::Browseable   | Web::Session       |
-| ------------------------------- | ----------------------------- | ------------------ |
-| PostgreSQL connections opened   | 10,282 (one per tied session) | almost none (pool) |
-| PostgreSQL CPU                  | 52% of a core                 | 9% of a core       |
-| Login, median / 99th percentile | 189 ms / 249 ms               | 127 ms / 166 ms    |
+|                                 | [Apache::Session::Browseable](https://metacpan.org/dist/Apache-Session-Browseable) | [Web::Session](https://metacpan.org/dist/Web-Session) |
+| ------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| PostgreSQL connections opened   | 10,282 (one per tied session)                                                      | almost none (pool)                                    |
+| PostgreSQL CPU                  | 52% of a core                                                                      | 9% of a core                                          |
+| Login, median / 99th percentile | 189 ms / 249 ms                                                                    | 127 ms / 166 ms                                       |
 
 Access to one session (tie, read or write, untie) by one process, with the
 database on the same host (Docker), a 60-key session and 3 indexed fields
@@ -110,15 +110,16 @@ Redis updates also check for concurrent updates and merge them, which
 Apache::Session::Browseable doesn't.
 
 Searches and purge on 100,000 Redis sessions (the 9 indexed fields of a
-production LemonLDAP::NG), Redis on the same host, in seconds:
+production [LemonLDAP::NG](https://lemonldap-ng.org/)), Redis on the same
+host, in seconds:
 
-| Class method                                                | Apache::Session::Browseable | Web::Session |
-| ----------------------------------------------------------- | --------------------------- | ------------ |
-| `get_key_from_all_sessions()`                               | 8.9                         | 1.2          |
-| `searchOn()`, field not indexed                             | 8.8                         | 1.1          |
-| `searchOnExpr()`, indexed field                             | 0.66                        | 0.05         |
-| `deleteIfLowerThan()` (LLNG purge, 50,000 sessions deleted) | 18.2                        | 2.9          |
-| `searchLt()`                                                | not available               | 1.6          |
+| Class method                                                | [Apache::Session::Browseable](https://metacpan.org/dist/Apache-Session-Browseable) | [Web::Session](https://metacpan.org/dist/Web-Session) |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `get_key_from_all_sessions()`                               | 8.9                                                                                | 1.2                                                   |
+| `searchOn()`, field not indexed                             | 8.8                                                                                | 1.1                                                   |
+| `searchOnExpr()`, indexed field                             | 0.66                                                                               | 0.05                                                  |
+| `deleteIfLowerThan()` (LLNG purge, 50,000 sessions deleted) | 18.2                                                                               | 2.9                                                   |
+| `searchLt()`                                                | not available                                                                      | 1.6                                                   |
 
 Apache::Session::Browseable sends a `TYPE` and a `GET` for each key, then
 a command for each index entry and for each session to delete, one at a
@@ -131,7 +132,8 @@ seconds with Apache::Session::Browseable instead of a few seconds.
 ## Migrating from Apache::Session::Browseable
 
 - Replace `Apache::Session::Browseable::` by `Web::Session::` in module
-  names (LemonLDAP::NG: `globalStorage`, `persistentStorage`...).
+  names ([LemonLDAP::NG](https://lemonldap-ng.org/): `globalStorage`,
+  `persistentStorage`...).
 - `Postgres` and `MySQL` are now aliases of `PgJSON` and `MySQLJSON`:
   sessions are stored as JSON, indexes are expression indexes or generated
   columns. Tables created for the former column backends must be converted
