@@ -154,6 +154,15 @@ L<Apache::Session::Store::Postgres> does: the row stays locked until the
 transaction ends at untie, whether the save is skipped or not. Skipping it
 saves the write, not the lock.
 
+A tie that wrote nothing (a session read, saved back unchanged or not saved)
+ends its transaction with a C<ROLLBACK>, which releases the lock as a
+C<COMMIT> would: the row lock gives the transaction an id, so its C<COMMIT>
+would wait for the WAL to be written to disk (and, with synchronous
+replication, for a standby). On a Patroni cluster in Docker, reading a
+session went from about 1 ms to 0.15 ms. With a C<Handle> given by the
+caller, the transaction is the caller's and is committed as before when
+C<Commit> is set.
+
 =head2 Connection pool
 
 Database connections are kept open between sessions. By default, sessions

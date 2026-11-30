@@ -376,6 +376,52 @@ is_deeply( [ statements($node1) ], [qw(BEGIN SELECT UPDATE COMMIT)],
 ok( grep( { /FOR UPDATE/ } @FakeDbh::sql ), 'Row read FOR UPDATE' );
 ok( idle_autocommit($node1), 'Idle connections have AutoCommit on' );
 
+# A tie that wrote nothing ends with a ROLLBACK: it releases the row lock of
+# SELECT ... FOR UPDATE as a COMMIT does, without waiting for the WAL flush
+foreach my $case (
+    [ 'read only', [qw(BEGIN SELECT ROLLBACK)], sub { $_[0]->materialize( $_[1] ) } ],
+    [
+        'saved back unchanged',
+        [qw(BEGIN SELECT ROLLBACK)],
+        sub { $_[0]->materialize( $_[1] ); $_[0]->update( $_[1] ) }
+    ],
+    [ 'inserted', [qw(BEGIN INSERT COMMIT)], sub { $_[0]->insert( $_[1] ) } ],
+    [
+        'removed',
+        [qw(BEGIN SELECT DELETE COMMIT)],
+        sub { $_[0]->materialize( $_[1] ); $_[0]->remove( $_[1] ) }
+    ],
+  )
+{
+    my ( $name, $expected, $code ) = @$case;
+    foreach my $pool ( 1, 0 ) {
+        @FakeDbh::sql = ();
+        { $code->( $class->new, session( $pool ? () : ( KeepConnections => 0 ) ) ) }
+        # Without the pool, AutoCommit is off (no BEGIN) and the guard of a
+        # reused handle rolls back what is left when the store is freed (a
+        # no-op after the end of the transaction)
+        my @exp =
+          $pool
+          ? @$expected
+          : ( ( grep { $_ ne 'BEGIN' } @$expected ), 'ROLLBACK' );
+        is_deeply(
+            [ statements($node1) ], \@exp,
+            ( $pool ? 'Pool' : 'Without pool' ) . ", $name: "
+              . $expected->[-1]
+        );
+    }
+}
+
+# With a Handle given by the caller, the transaction is the caller's: the
+# store commits it as before when Commit is set
+{
+    @FakeDbh::sql = ();
+    my $h = FakeDbh->new( $node1, AutoCommit => 0 );
+    { $class->new->materialize( session( Handle => $h ) ) }
+    is_deeply( [ statements($node1) ], [qw(SELECT COMMIT)],
+        "Caller's Handle, read only: committed" );
+}
+
 # A commit that fails: rolled back, the connection is closed, not idle
 {
     my $store = $class->new;
