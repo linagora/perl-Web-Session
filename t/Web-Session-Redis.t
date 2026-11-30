@@ -16,7 +16,7 @@ plan skip_all => "Redis error : $@"
     $r->flushdb();
   };
 
-plan tests => 83;
+plan tests => 87;
 
 $package = 'Web::Session::Redis';
 
@@ -382,6 +382,32 @@ is_deeply( $hash, {}, 'searchOn: index that isn\'t a set ignored' );
     untie %s;
     ok( !$r->exists($nid), 'new session deleted in its tie: not stored' );
     ok( !$r->exists('uid_gone'), 'new session deleted in its tie: not indexed' );
+}
+
+# Index entries replaced by the Lua script of the update: an error of SADD
+# (key of another type) is raised, the session and the other entries are
+# written
+{
+    my $sid = do {
+        my %s;
+        tie %s, $package, undef, $args;
+        @s{qw(uid sn)} = ( 'lua1', 'old' );
+        my $i = $s{_session_id};
+        untie %s;
+        $i;
+    };
+    $r->set( 'uid_luabad', 'not a set' );
+    my %s;
+    tie %s, $package, $sid, $args;
+    @s{qw(uid sn)} = ( 'luabad', 'new' );
+    ok( !eval { tied(%s)->save; 1 }, 'Lua index: error of SADD raised' );
+    like( $@, qr/^\[sadd\] WRONGTYPE/, 'Lua index: error of SADD' );
+    tied(%s)->{status} = 0;
+    untie %s;
+    is( from_json( $r->get($sid) )->{uid}, 'luabad', 'Lua index: written' );
+    ok( $r->sismember( 'sn_new', $sid ) && !$r->sismember( 'sn_old', $sid ),
+        'Lua index: other index entries replaced' );
+    $r->del('uid_luabad');
 }
 
 # A reused connection closed by the server (restart, failover): the next tie

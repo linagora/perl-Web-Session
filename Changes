@@ -28,6 +28,10 @@ Unreleased
       instead of making every following session fail until the process
       restarts; the database is selected once, not at each tie (see
       "PERSISTENT CONNECTION" in Web::Session::Redis)
+    - Redis: the index entries of an update are replaced by the Lua script
+      that writes the session, in the same round trip; no proxy spreading
+      keys between Redis servers must be used (see
+      Web::Session::Store::Redis)
 
 1.1.0
     - Redis: new utimeOffset option (Redis >= 7.4 or Valkey >= 9): sessions

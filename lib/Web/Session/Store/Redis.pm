@@ -481,8 +481,15 @@ sub _update {
 
     my $status = 'overwritten';
     if ( defined $session->{ +READ } ) {
-        ( $status, my $old_raw ) = $self->_writeMerged( $session, $id );
+        ( $status, my $old_raw, my $indexed, my $err ) =
+          $self->_writeMerged( $session, $id, $index );
         return $status if ( $status eq 'deleted' or !@$index );
+
+        # Index entries replaced by the Lua script (see $CAS)
+        if ($indexed) {
+            die "[sadd] $err\n" if ( defined $err );
+            return $status;
+        }
         $old_data = _decodeOld( $session, $old_raw );
     }
     else {
@@ -503,10 +510,19 @@ sub _update {
         return 'deleted' unless ( $self->_overwrite($session) );
     }
 
+    my @cmds = _indexCmds( $index, $old_data, $session->{data}, $id );
+    $self->_pipeline(@cmds) if (@cmds);
+    return $status;
+}
+
+# Commands [ srem|sadd, fatal, set, $id ] that replace the index entries of
+# $old_data (the version replaced) by those of $data
+sub _indexCmds {
+    my ( $index, $old_data, $data, $id ) = @_;
     my @cmds;
     foreach my $i (@$index) {
         my $old_val = defined($old_data) ? $old_data->{$i} : undef;
-        my $new_val = $session->{data}->{$i};
+        my $new_val = $data->{$i};
 
         # Remove old index entry if value changed
         if ( defined($old_val) && length($old_val) > 0 ) {
@@ -523,8 +539,7 @@ sub _update {
             push @cmds, [ 'sadd', 1, indexName( $i, $new_val ), $id ];
         }
     }
-    $self->_pipeline(@cmds) if (@cmds);
-    return $status;
+    return @cmds;
 }
 
 # Decoded like the session itself: Redis returns Latin-1, not UTF-8
@@ -549,20 +564,29 @@ sub _decodeOld {
 
 # Sessions aren't locked (see "DESCRIPTION"): a write is accepted only if Redis
 # still holds the version this process read, otherwise the caller's changes are
-# merged into the stored version and the write is tried again. Returns the
-# status of the update and the version replaced
+# merged into the stored version and the write is tried again. The index
+# entries of the version replaced are replaced by the Lua script (see $CAS).
+# Returns the status of the update, the version replaced and, if the script
+# replaced the index entries, a true value and the error of SADD (or undef)
 sub _writeMerged {
-    my ( $self, $session, $id ) = @_;
+    my ( $self, $session, $id, $index ) = @_;
     my $expected = $session->{ +READ };
     my $merge    = _merger( $session, $id );
     my ( $merged, $failed );
     for ( 1 .. $MAX_TRIES ) {
-        my ( $res, $cur ) =
+
+        # Index entries of the version that would be replaced
+        my @cmds =
+          ( $index and @$index )
+          ? _indexCmds( $index, _decodeOld( $session, $expected ),
+            $session->{data}, $id )
+          : ();
+        my ( $res, $cur, $err ) =
           @{ $self->_compareAndSet( $id, $expected, $session->{serialized},
-                _ttl($session) ) };
+                _ttl($session), \@cmds ) };
         if ( $res eq 'written' ) {
             $session->{ +READ } = $session->{serialized};
-            return ( $merged ? 'merged' : 'written', $expected );
+            return ( $merged ? 'merged' : 'written', $expected, $cur, $err );
         }
         return ('deleted') if ( $res eq 'deleted' );
         next if ( $res eq 'aborted' );
@@ -746,26 +770,42 @@ sub _same {
     return eval { $cmpJson->encode($x) eq $cmpJson->encode($y) } ? 1 : 0;
 }
 
-# KEYS[1]: session, ARGV: version read, new version, TTL or ''
+# KEYS[1]: session, then the index sets to leave, then those to join. ARGV:
+# version read, new version, TTL or '', number of sets to leave. Errors of
+# SREM are ignored; the first error of SADD is returned, the session being
+# written, as outside the script (see "DESCRIPTION" for proxies)
 our $CAS = q{local cur = redis.call('get', KEYS[1])
 if not cur then return {'deleted'} end
 if cur ~= ARGV[1] then return {'conflict', cur} end
 if ARGV[3] == '' then redis.call('set', KEYS[1], ARGV[2], 'XX')
 else redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3], 'XX') end
-return {'written'}};
+local nrem = tonumber(ARGV[4]) or 0
+local err
+for i = 2, #KEYS do
+  if i <= nrem + 1 then redis.pcall('srem', KEYS[i], KEYS[1])
+  else
+    local r = redis.pcall('sadd', KEYS[i], KEYS[1])
+    if type(r) == 'table' and r.err and not err then err = r.err end
+  end
+end
+return {'written', 1, err}};
 
 our $lua_warned;
 
-# Write $serialized if $id still holds $expected. Returns ['written'],
-# ['deleted'], ['conflict', current version], ['aborted'] or ['refused', error].
-# Without Lua (EVAL forbidden by ACL, proxy...), WATCH the session so that a
-# concurrent write aborts EXEC
+# Write $serialized if $id still holds $expected, and replace its index
+# entries with the commands @$cmds of _indexCmds(). Returns ['written', 1,
+# error of SADD or undef], ['written'] if the index entries were not replaced
+# (without Lua), ['deleted'], ['conflict', current version], ['aborted'] or
+# ['refused', error]. Without Lua (EVAL forbidden by ACL, proxy...), WATCH the
+# session so that a concurrent write aborts EXEC
 sub _compareAndSet {
-    my ( $self, $id, $expected, $serialized, $ttl ) = @_;
+    my ( $self, $id, $expected, $serialized, $ttl, $cmds ) = @_;
     my $redisObj = $self->{cache};
+    my @rem      = map { $_->[2] } grep { $_->[0] eq 'srem' } @{ $cmds || [] };
+    my @add      = map { $_->[2] } grep { $_->[0] eq 'sadd' } @{ $cmds || [] };
     my $res      = eval {
-        $redisObj->eval( $CAS, 1, $id, $expected, $serialized,
-            ( $ttl ? $ttl : '' ) );
+        $redisObj->eval( $CAS, 1 + @rem + @add, $id, @rem, @add, $expected,
+            $serialized, ( $ttl ? $ttl : '' ), scalar(@rem) );
     };
     return $res if ( ref($res) eq 'ARRAY' and !$@ );
 
@@ -1013,13 +1053,19 @@ freed, with a warning if it fails again; deleting the session deletes what
 the failed write may have stored. With C<setId>, a session that already has
 this id is overwritten.
 
+The Lua script of an update also replaces the index entries of the session,
+in the same round trip and only if the session is written. So no proxy that
+spreads the keys between several Redis servers (twemproxy, Envoy...) must
+stand between this module and Redis: it would send the index sets to the
+server of the session. Redis Sentinel is fine. Without C<EVAL>, the index
+entries are replaced in one round trip after the session is written.
+
 Commands that don't depend on each other's reply are pipelined: a new session
-and its index entries are written in one round trip, the index entries of an
-update are replaced in one round trip after the session is written, and a
-session and its index entries are deleted in one round trip. With
-C<utimeOffset> and C<Index>, C<WATCH> and C<GET> are sent together. Failing
-to add an index entry or to write or delete the session is an error, failing
-to remove an old index entry is not.
+and its index entries are written in one round trip, and a session and its
+index entries are deleted in one round trip. With C<utimeOffset> and
+C<Index>, C<WATCH> and C<GET> are sent together. Failing to add an index
+entry or to write or delete the session is an error, failing to remove an old
+index entry is not.
 
 If another process updated the session meanwhile, the changes made since the
 read are applied, key by key, to the stored version, and the write is tried

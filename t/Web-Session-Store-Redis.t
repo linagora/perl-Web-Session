@@ -1118,27 +1118,55 @@ sub runCas {
 my $noLua = sub { die "NOPERM this user has no permissions\n" };
 my ( $session, $stderr, $err );
 
+# Arguments of an EVAL of the CAS script
+sub evalArgs {
+    my ( undef, undef, $n, @rest ) = @{ $_[0] };
+    my @keys = splice( @rest, 0, $n );
+    my %a;
+    @a{qw(expected new ttl nrem)} = @rest;
+    return { keys => \@keys, %a };
+}
+
 ( $calls, $session, $warn ) =
-  runCas( 'uid', undef, { uid => 'dwho' }, eval => sub { ['written'] } );
+  runCas( 'uid', undef, { uid => 'dwho' }, eval => sub { [ 'written', 1 ] } );
 is_deeply( [ map { $_->[0] } @$calls ],
-    [qw(eval srem sadd)], 'CAS: one EVAL, no GET, index updated' );
+    ['eval'], 'CAS: one EVAL, index replaced by the script' );
 is_deeply(
-    [ @{ $calls->[0] }[ 2 .. 6 ] ],
-    [ 1, 'id1', $read, $session->{serialized}, '' ],
-    'CAS: version read and new version sent'
-);
-is_deeply(
-    [ @$calls[ 1, 2 ] ],
-    [ [ 'srem', 'uid_rtyler', 'id1' ], [ 'sadd', 'uid_dwho', 'id1' ] ],
-    'CAS: index of the version read replaced'
+    evalArgs( $calls->[0] ),
+    {
+        keys     => [ 'id1', 'uid_rtyler', 'uid_dwho' ],
+        expected => $read,
+        new      => $session->{serialized},
+        ttl      => '',
+        nrem     => 1,
+    },
+    'CAS: version read, new version, index of the version read replaced'
 );
 is( $session->{$READ}, $session->{serialized}, 'CAS: version written kept' );
 is_deeply( $warn, [], 'CAS: no warning' );
 
+( $calls, $session, $warn, $stderr, $err ) = runCas(
+    'uid', undef,
+    { uid => 'dwho' },
+    eval => sub { [ 'written', 1, 'WRONGTYPE Operation against a key' ] }
+);
+is( $err, "[sadd] WRONGTYPE Operation against a key\n",
+    'CAS: error of SADD in the script raised' );
+is( $session->{$READ}, $session->{serialized},
+    'CAS: error of SADD, session written' );
+
+( $calls, $session ) =
+  runCas( 'uid', undef, { uid => 'dwho' }, eval => sub { ['written'] } );
+is_deeply(
+    [ map { $_->[0] } @$calls ],
+    [qw(eval srem sadd)],
+    'CAS: index not replaced by the script, replaced after'
+);
+
 ( $calls, $session ) =
   runCas( '', { TTL => 10 }, { a => 2 }, eval => sub { ['written'] } );
 is_deeply( [ map { $_->[0] } @$calls ], ['eval'], 'CAS without index' );
-is( $calls->[0]->[-1], 10, 'CAS: TTL sent' );
+is( evalArgs( $calls->[0] )->{ttl}, 10, 'CAS: TTL sent' );
 
 my $cur = ser( { _session_id => 'id1', uid => 'rtyler', a => 1, x => 'y' } );
 ( $calls, $session, $warn ) = runCas(
@@ -1153,8 +1181,38 @@ is_deeply(
     { _session_id => 'id1', uid => 'rtyler', a => 2, x => 'y' },
     'Conflict: merged'
 );
-is( $calls->[1]->[4], $cur, 'Conflict: current version expected' );
-is( $calls->[1]->[5], ser( $session->{data} ), 'Conflict: merge sent' );
+is( evalArgs( $calls->[1] )->{expected}, $cur,
+    'Conflict: current version expected' );
+is( evalArgs( $calls->[1] )->{new}, ser( $session->{data} ),
+    'Conflict: merge sent' );
+is_deeply(
+    [ evalArgs( $calls->[0] )->{keys}, evalArgs( $calls->[1] )->{keys} ],
+    [ [ 'id1', 'uid_rtyler' ], [ 'id1', 'uid_rtyler' ] ],
+    'Conflict: index entries of the version replaced each time'
+);
+
+# The same with the script replacing the index entries: nothing else is
+# sent. Each try replaces the entries of the version it would replace (both
+# have uid rtyler here) by those of the merge (uid dwho)
+{
+    ( $calls, $session, $warn ) = runCas(
+        'uid', undef,
+        { uid => 'dwho', a => 2 },
+        eval => [ sub { [ 'conflict', $cur ] }, sub { [ 'written', 1 ] } ]
+    );
+    is_deeply( [ map { $_->[0] } @$calls ],
+        [qw(eval eval)], 'Conflict, Lua index: no other command' );
+    is( $session->{data}->{uid}, 'dwho', 'Conflict, Lua index: merged' );
+    is_deeply(
+        [ map { [ @{ evalArgs($_) }{qw(keys nrem)} ] } @$calls ],
+        [
+            [ [ 'id1', 'uid_rtyler', 'uid_dwho' ], 1 ],
+            [ [ 'id1', 'uid_rtyler', 'uid_dwho' ], 1 ],
+        ],
+        'Conflict, Lua index: entries of the version replaced each time'
+    );
+    is( $session->{$STATUS}, 'merged', 'Conflict, Lua index: status' );
+}
 is_deeply( $warn, [], 'Conflict: no warning' );
 
 my $derr;
@@ -1284,7 +1342,7 @@ foreach my $case (
     }
     next if ( $status eq 'deleted' );
     my ($write) = grep { $_->[0] =~ /^(?:eval|set)\z/ } reverse @$c;
-    is( ( $write->[0] eq 'eval' ? $write->[5] : $write->[2] ),
+    is( ( $write->[0] eq 'eval' ? evalArgs($write)->{new} : $write->[2] ),
         $s->{serialized}, "Status $status: version stored in serialized" );
 }
 
