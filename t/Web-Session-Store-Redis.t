@@ -400,7 +400,7 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
 {
     my $store = bless { cache => MockRedis->new },
       'Web::Session::Store::Redis';
-    created( $store, 
+    created( $store,
         {
             data       => { _session_id => 'id1', _utime => $now },
             serialized => '{}',
@@ -427,7 +427,7 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
     my $store = bless { cache => MockTx->new }, 'Web::Session::Store::Redis';
     ok(
         !eval {
-            created( $store, 
+            created( $store,
                 {
                     data => { _session_id => 'id1', uid => 'a', _utime => $now },
                     serialized => '{}',
@@ -568,22 +568,37 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
         undef $store;
         is( scalar( @{ $r->{calls} } ), 5, 'new session written: nothing left' );
 
-        # The failed write may have stored the session: the data it had at
-        # tie don't overwrite it, and remove() deletes it
+        # Tried again when the store is freed, with the data of the failed
+        # save: the tie's (an empty session) would replace what the failed
+        # write may have stored
         ( $store, $s ) =
           ( bless( { cache => $r }, 'Web::Session::Store::Redis' ), $session->() );
         $r->{res}->{sadd} = sub { die "Not connected\n" };
         $store->insert($s);
+        $s->{serialized} = '{"uid":"dwho"}';
         ok( !eval { $store->update($s) }, 'new session not written: dies' );
+        is_deeply( \@warnings, [], 'new session not written: no warning yet' );
         undef $store;
-        is( scalar( @{ $r->{calls} } ), 7,
-            'new session not written: not written again when freed' );
+        is( scalar( @{ $r->{calls} } ), 9,
+            'new session not written: tried again when freed' );
+        is_deeply(
+            $r->{calls}->[7],
+            [ 'set', 'id1', '{"uid":"dwho"}' ],
+            'new session not written: with the data of the failed save'
+        );
+        is( scalar(@warnings), 1, 'new session not written again: warning' );
+        like( $warnings[0] // '',
+            qr/unable to store new session id1: Not connected/,
+            'new session not written again: message' );
+
+        # The failed write may have stored the session: remove() deletes it
         $store = bless( { cache => $r }, 'Web::Session::Store::Redis' );
         $store->insert($s);
         eval { $store->update($s) };
         $store->remove($s);
         is( $r->{calls}->[-1]->[0], 'del', 'tried, then removed: deleted' );
-        is_deeply( \@warnings, [], 'new session not written: no warning' );
+        undef $store;
+        is( $r->{calls}->[-1]->[0], 'del', 'tried, then removed: not written' );
     }
 }
 
