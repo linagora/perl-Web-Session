@@ -353,12 +353,10 @@ sub _forgetPending {
 
 # A failure is reported as a warning, like a failed update at untie. A child
 # created by fork() leaves the sessions of its parent to it: the connection
-# is the parent's. A session that update() tried to write is not written
-# again with the data it had at tie: the failed write may have stored it (a
-# transaction is not rolled back when one of its commands fails)
+# is the parent's
 sub _writePending {
     my ( $self, $pending ) = @_;
-    return if ( $pending->{pid} != $$ or $pending->{tried} );
+    return if ( $pending->{pid} != $$ );
     local $@;
     eval { $self->_write($pending); 1 }
       or warn "Web::Session: unable to store new session "
@@ -408,9 +406,23 @@ sub update {
         # Written under the id the session had at tie: Lemonldap::NG's hashed
         # session store changes _session_id while the session is tied and
         # puts it back before untie
-        local $session->{data} = { %{ $session->{data} },
-            _session_id => $pending->{data}->{_session_id} };
+        my $id = $pending->{data}->{_session_id};
+
+        # If the write fails, the store tries it again when it is freed: with
+        # the data of this save, not those of the tie (an empty session that
+        # would replace what the failed write may have stored, as a
+        # transaction is not rolled back when one of its commands fails)
+        $pending->{serialized} = $session->{serialized};
+        $pending->{data}       = {
+            (
+                map { ( $_ => $session->{data}->{$_} ) }
+                  grep { exists $session->{data}->{$_} }
+                  qw(_utime _session_kind), @{ $pending->{args}->{Index} }
+            ),
+            _session_id => $id,
+        };
         $pending->{tried} = 1;
+        local $session->{data} = { %{ $session->{data} }, _session_id => $id };
         $self->_write($session);
 
         # Forgotten once written only: after a failure, a new save() writes
@@ -887,11 +899,12 @@ child process created by C<fork()> leaves those of its parent to it), and a
 session deleted in its own tie is never written. Until its untie, a new
 session can't be read nor found by another process. The Redis connection is
 still opened when the session is tied (unless C<reuse> gives one already
-open), so an unreachable server still makes the tie fail. If the write fails,
-the session is not written again with the data it had at tie, since the
-failed write may have stored part of it; a new C<save()> writes it again,
-and deleting it deletes what was stored. With C<setId>, a session that
-already has this id is overwritten.
+open), so an unreachable server still makes the tie fail. If the write fails
+at untie (L<Apache::Session> doesn't propagate the error, an explicit
+C<save()> dies), it is tried again with the same data when the store is
+freed, with a warning if it fails again; deleting the session deletes what
+the failed write may have stored. With C<setId>, a session that already has
+this id is overwritten.
 
 Commands that don't depend on each other's reply are pipelined: a new session
 and its index entries are written in one round trip, the index entries of an
