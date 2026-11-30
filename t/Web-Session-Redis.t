@@ -16,7 +16,7 @@ plan skip_all => "Redis error : $@"
     $r->flushdb();
   };
 
-plan tests => 71;
+plan tests => 78;
 
 $package = 'Web::Session::Redis';
 
@@ -356,6 +356,60 @@ foreach my $m (qw(searchOn searchOnExpr)) {
 $hash = eval { $package->searchOn( $args, 'uid', 'notaset' ) };
 is( $@, '', "searchOn doesn't die on an index that isn't a set" );
 is_deeply( $hash, {}, 'searchOn: index that isn\'t a set ignored' );
+
+# A new session is written at untie: not readable while tied, written even
+# unmodified, never written if deleted in its tie
+{
+    my %s;
+    tie %s, $package, undef, $args;
+    my $nid = $s{_session_id};
+    $s{uid} = 'newone';
+    ok( !$r->exists($nid), 'new session: not stored while tied' );
+    untie %s;
+    is( from_json( $r->get($nid) )->{uid}, 'newone',
+        'new session: stored at untie' );
+    ok( $r->sismember( 'uid_newone', $nid ), 'new session: indexed' );
+
+    tie %s, $package, undef, $args;
+    $nid = $s{_session_id};
+    untie %s;
+    ok( $r->exists($nid), 'new session untied unmodified: stored' );
+
+    tie %s, $package, undef, $args;
+    $nid = $s{_session_id};
+    $s{uid} = 'gone';
+    tied(%s)->delete;
+    untie %s;
+    ok( !$r->exists($nid), 'new session deleted in its tie: not stored' );
+    ok( !$r->exists('uid_gone'), 'new session deleted in its tie: not indexed' );
+}
+
+# A new session written at untie on a reused connection closed by the
+# server: never lost silently
+{
+    my $rargs = { %$args, reuse => 'broken-new' };
+    my $c = Web::Session::Store::Redis->_getRedis($rargs);
+    $r->client_kill( 'ID', $c->client_id );
+    my @warnings;
+    my $nid;
+    my $tied = eval {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        my %s;
+        tie %s, $package, undef, $rargs;
+        $nid = $s{_session_id};
+        $s{uid} = 'brokennew';
+        untie %s;
+        1;
+    };
+    ok(
+        (
+                 !$tied
+              or $r->exists($nid)
+              or grep { /unable to store new session/ } @warnings
+        ),
+        'new session on a broken connection: not lost silently'
+    );
+}
 
 # Index members that may belong to another application are kept, real
 # orphans are removed

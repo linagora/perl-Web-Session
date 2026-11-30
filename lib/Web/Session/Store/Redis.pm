@@ -2,6 +2,7 @@ package Web::Session::Store::Redis;
 
 use strict;
 use JSON;
+use Scalar::Util ();
 
 our $VERSION = '1.1.0';
 
@@ -301,7 +302,75 @@ sub _queueHashIndex {
     }
 }
 
+# Stores of this process holding a new session not written yet (weak
+# references), written by the END block if their session is still tied when
+# the program ends: during the global destruction, the Redis client may be
+# freed before the store
+my %PENDING;
+END { _flushPending() }
+
+# A new session is written once, by update() at untie or, if it is untied
+# unmodified, when the store is freed (see "DESCRIPTION"). Neither the
+# session nor its arguments are kept: Lemonldap::NG's cache wrapper keeps
+# this store in the arguments (object_store), a cycle that would keep both
+# until the end of the program
 sub insert {
+    my ( $self, $session ) = @_;
+    my $args = $session->{args};
+    my $index =
+      ref( $args->{Index} ) ? $args->{Index} : [ split /\s+/, $args->{Index} ];
+    $self->{pending} = {
+        data => {
+            map { ( $_ => $session->{data}->{$_} ) }
+              grep { exists $session->{data}->{$_} }
+              qw(_session_id _utime _session_kind), @$index
+        },
+        serialized => $session->{serialized},
+        args       => {
+            Index => [@$index],
+            map { ( $_ => $args->{$_} ) }
+              grep { exists $args->{$_} } qw(TTL utimeOffset)
+        },
+        pid => $$,
+    };
+    Scalar::Util::weaken( $PENDING{ Scalar::Util::refaddr($self) } = $self );
+    return 1;
+}
+
+sub _flushPending {
+    foreach my $self ( grep { defined } values %PENDING ) {
+        my $pending = $self->_forgetPending or next;
+        $self->_writePending($pending);
+    }
+    %PENDING = ();
+}
+
+sub _forgetPending {
+    my ($self) = @_;
+    delete $PENDING{ Scalar::Util::refaddr($self) };
+    return delete $self->{pending};
+}
+
+# A failure is reported as a warning, like a failed update at untie. A child
+# created by fork() leaves the sessions of its parent to it: the connection
+# is the parent's
+sub _writePending {
+    my ( $self, $pending ) = @_;
+    return if ( $pending->{pid} != $$ );
+    local $@;
+    eval { $self->_write($pending); 1 }
+      or warn "Web::Session: unable to store new session "
+      . "$pending->{data}->{_session_id}: $@";
+}
+
+sub DESTROY {
+    my ($self) = @_;
+    my $pending = $self->_forgetPending or return;
+    $self->_writePending($pending) unless ( ${^GLOBAL_PHASE} eq 'DESTRUCT' );
+}
+
+# Writes a new session
+sub _write {
     my ( $self, $session ) = @_;
     my $index =
       ref( $session->{args}->{Index} )
@@ -332,6 +401,35 @@ sub insert {
 sub update {
     my ( $self, $session ) = @_;
     delete $session->{ +STATUS };
+    if ( my $pending = $self->{pending} ) {
+
+        # Written under the id the session had at tie: Lemonldap::NG's hashed
+        # session store changes _session_id while the session is tied and
+        # puts it back before untie
+        my $id = $pending->{data}->{_session_id};
+
+        # If the write fails, the store tries it again when it is freed: with
+        # the data of this save, not those of the tie (an empty session that
+        # would replace what the failed write may have stored, as a
+        # transaction is not rolled back when one of its commands fails)
+        $pending->{serialized} = $session->{serialized};
+        $pending->{data}       = {
+            (
+                map { ( $_ => $session->{data}->{$_} ) }
+                  grep { exists $session->{data}->{$_} }
+                  qw(_utime _session_kind), @{ $pending->{args}->{Index} }
+            ),
+            _session_id => $id,
+        };
+        $pending->{tried} = 1;
+        local $session->{data} = { %{ $session->{data} }, _session_id => $id };
+        $self->_write($session);
+
+        # Forgotten once written only: after a failure, a new save() writes
+        # the session again, without version check
+        $self->_forgetPending;
+        return 1;
+    }
     $session->{ +STATUS } = $self->_update($session);
     die "Session '$session->{data}->{_session_id}' was deleted or expired, "
       . "not stored again\n"
@@ -690,6 +788,11 @@ sub materialize {
 
 sub remove {
     my ( $self, $session ) = @_;
+
+    # Created and removed in the same tie: nothing was written, so nothing is
+    # deleted, unless a write was tried
+    my $pending = $self->_forgetPending;
+    return 1 if ( $pending and !$pending->{tried} );
     my $index =
       ref( $session->{args}->{Index} )
       ? $session->{args}->{Index}
@@ -787,6 +890,21 @@ session, then C<MULTI>/C<EXEC>, aborted if it changes meanwhile), without
 Lua: the index entries replaced are those of the version replaced. Each
 update thus transfers the session about twice: the version read is sent with
 the new one, or read back with C<GET>.
+
+A new session is written once, at untie, with its index entries: tying it
+sends nothing, and its untie writes it in one round trip, without the version
+check of an update. A session untied unmodified is written when the store is
+freed (one still tied when the program ends is written by an C<END> block; a
+child process created by C<fork()> leaves those of its parent to it), and a
+session deleted in its own tie is never written. Until its untie, a new
+session can't be read nor found by another process. The Redis connection is
+still opened when the session is tied (unless C<reuse> gives one already
+open), so an unreachable server still makes the tie fail. If the write fails
+at untie (L<Apache::Session> doesn't propagate the error, an explicit
+C<save()> dies), it is tried again with the same data when the store is
+freed, with a warning if it fails again; deleting the session deletes what
+the failed write may have stored. With C<setId>, a session that already has
+this id is overwritten.
 
 Commands that don't depend on each other's reply are pipelined: a new session
 and its index entries are written in one round trip, the index entries of an
