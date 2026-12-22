@@ -23,7 +23,8 @@ our %selected;    # reuse key => [ refaddr of the connection, database ]
 # failure) stays broken unless the client reconnects by itself (reconnect
 # option): Redis.pm and Redis::Fast then fail every command with "Not
 # connected to any server". After a read timeout, a late reply would be taken
-# for the one of the next command. After a Sentinel failover, it may be
+# for the one of the next command (for the other interruptions, see
+# Web::Session::Store::Redis::Connection). After a Sentinel failover, it may be
 # connected to a read-only replica. So when an operation fails with such an
 # error, the connection is forgotten and the next tie opens a new one
 # (Sentinel giving the new primary). A read is tried again at once on a new
@@ -958,6 +959,13 @@ sub _getRedis {
 
     my $key = $args->{reuse};
     my $db  = $args->{database};
+    if (    $key
+        and $reused_connections{$key}
+        and $reused_connections{$key}->broken )
+    {
+        delete $reused_connections{$key};
+        delete $selected{$key};
+    }
     if ( $key and my $cached = $reused_connections{$key} ) {
 
         # A reused connection stays on the database it selected (Redis.pm and
@@ -981,6 +989,8 @@ sub _getRedis {
         delete $reused_connections{$key};
     }
     $redisObj = $redis->new( %{$args} );
+    $redisObj = Web::Session::Store::Redis::Connection->new($redisObj)
+      if ($key);
     $redisObj->select($db) if ( defined $db );
     if ($key) {
         $reused_connections{$key} = $redisObj;
@@ -992,6 +1002,58 @@ sub _getRedis {
         }
     }
     return $redisObj;
+}
+
+# Client of a reused connection. The caller may interrupt a command: the
+# alarm of Lemonldap::NG dies while Redis.pm waits for a reply. This reply
+# would then be read as the one of the next command, that is the session of
+# someone else, and so on for each later command. The error can't be
+# recognized by its text and may be hidden by an eval, so the connection is
+# marked broken during each command, until its reply is read
+package    # Not indexed by CPAN
+  Web::Session::Store::Redis::Connection;
+
+our $AUTOLOAD;
+
+sub new {
+    my ( $class, $client ) = @_;
+    return bless { client => $client, broken => 0 }, $class;
+}
+
+sub broken { return $_[0]->{broken} }
+
+sub DESTROY { }
+
+sub AUTOLOAD {
+    my $self = shift;
+    my ($cmd) = ( $AUTOLOAD =~ /([^:]+)\z/ );
+    die "Not connected to any server (interrupted command)\n"
+      if ( $self->{broken} );
+    my $list = wantarray;
+    my @res;
+    $self->{broken} = 1;
+    unless (
+        eval {
+            @res =
+                $list
+              ? $self->{client}->$cmd(@_)
+              : scalar( $self->{client}->$cmd(@_) );
+            1;
+        }
+      )
+    {
+        my $err = $@;
+
+        # An error returned by the server is a complete reply, except in
+        # EXEC: Redis.pm stops at the first error of the list
+        $self->{broken} = 0
+          if (  $err =~ /^\[\w+\] /
+            and lc($cmd) ne 'exec'
+            and $err !~ $Web::Session::Store::Redis::CONNECTION_ERROR );
+        die $err;
+    }
+    $self->{broken} = 0;
+    return $list ? @res : $res[0];
 }
 
 1;

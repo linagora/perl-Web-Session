@@ -908,6 +908,7 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
         ok( !eval { $get->( reuse => 'db', database => 2 ); 1 },
             'Broken and new connection fails: error raised' );
     }
+    $c = Web::Session::Store::Redis::Connection->new( FakeClient->new );
     @FakeClient::selects = ();
     $FakeClient::new     = 0;
     {

@@ -919,7 +919,12 @@ it on a read-only replica (C<READONLY>), the connection is forgotten and the
 next tie opens a new one (with Sentinel, to the new primary). The read of an
 existing session and the write of a new one (same id, same data) are tried
 again at once on a new connection, so they succeed if Redis is back; an
-update is not tried again: its error is raised, as it may have been done.
+update is not tried again: its error is raised, as it may have been done;
+
+=item * when a command is interrupted before its reply is read (alarm of
+Lemonldap::NG, exception raised by a signal handler), its error is raised and
+the connection is not used again: the late reply would be taken for the one of
+the next command.
 
 =back
 
