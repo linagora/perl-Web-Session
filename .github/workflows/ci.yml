@@ -80,6 +80,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Check that the versions are consistent
         run: perl .github/check-version.pl
       - name: Install Perl dependencies

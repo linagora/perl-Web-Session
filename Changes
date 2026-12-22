@@ -1,6 +1,6 @@
 Revision history for Perl extension Web::Session (formerly Apache::Session::Browseable).
 
-Unreleased
+1.2.1
     - Security: Redis, with reuse and Redis.pm: when a command was interrupted
       while waiting for Redis (the 5 seconds alarm of LemonLDAP::NG, during a
       network failure for example), the connection was kept with a reply
