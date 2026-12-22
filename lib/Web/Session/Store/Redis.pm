@@ -41,6 +41,7 @@ our $CONNECTION_ERROR = qr/
   | EOF\ from\ server
   | Redis\ server\ closed\ connection
   | \bREADONLY\b
+  | Redis\ returned\ another\ session
 /x;
 
 BEGIN {
@@ -725,6 +726,11 @@ sub _merger {
     my ( $orig, $new );
     return sub {
         my ($cur) = @_;
+
+        # _merge() sets the ID: data of another session would go unnoticed
+        my $other = eval { _decode( $session, $cur )->{_session_id} };
+        die "Redis returned another session than the one updated\n"
+          if ( defined $other and $other ne $id );
         my $merged = eval {
             $orig //= _decode( $session, $session->{ +READ } );
             $new  //= $session->{data};
@@ -853,9 +859,27 @@ sub _compareAndSet {
 
 sub _read {
     my ( $self, $session ) = @_;
-    $session->{serialized} =
-      $self->{cache}->get( $session->{data}->{_session_id} )
+    my $id  = $session->{data}->{_session_id};
+    my $raw = $self->{cache}->get($id)
       or die 'Object does not exist in data store.';
+
+    # Checked here and not after unserialize: Lemonldap::NG copies the session
+    # into its local cache in between
+    die "Redis returned another session than the one requested\n"
+      unless ( _isSession( $session, $raw, $id ) );
+    $session->{serialized} = $raw;
+}
+
+# True if $raw is the session $id. The quotes of a value are escaped, so the
+# string searched can only be a key; the session is decoded only if it isn't
+# found (session written by another serializer)
+sub _isSession {
+    my ( $session, $raw, $id ) = @_;
+    return 1 if ( index( $raw, qq("_session_id":"$id") ) >= 0 );
+    my $data = eval { _decode( $session, $raw ) };
+    return (  ref($data)
+          and defined $data->{_session_id}
+          and $data->{_session_id} eq $id );
 }
 
 sub _removeSession {

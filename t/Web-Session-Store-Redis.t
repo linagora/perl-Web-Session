@@ -694,9 +694,10 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
 # read is tried again at once on a new connection
 {
     no warnings qw(redefine once);
+    my $ID1 = '{"_session_id":"id1"}';
     my @new;
     local *Web::Session::Store::Redis::_getRedis = sub {
-        my $r = MockRedis->new( get => '{}' );
+        my $r = MockRedis->new( get => $ID1 );
         push @new, $r;
         $Web::Session::Store::Redis::reused_connections{ $_[1]->{reuse} } = $r
           if ( $_[1]->{reuse} );
@@ -721,7 +722,7 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
 
     my ( $store, $s, $r ) =
       $broken->( 'Not connected to any server', reuse => 'k' );
-    is( $store->materialize($s), '{}', 'Broken connection: read again' );
+    is( $store->materialize($s), $ID1, 'Broken connection: read again' );
     is( scalar(@new), 1, 'Broken connection: one new connection' );
     is( $store->{cache}, $new[0], 'Broken connection: store uses it' );
     is( $Web::Session::Store::Redis::reused_connections{k},
@@ -763,6 +764,55 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
     ok( !eval { $store->materialize($s); 1 },
         'Not reused: error raised, no new connection' );
     is( scalar(@new), 0, 'Not reused: not read again' );
+
+    # The session read must be the one requested
+    my $read = sub {
+        my ( $raw, %args ) = @_;
+        my $r = MockRedis->new( get => $raw, eval => [ [ 'conflict', $raw ] ] );
+        $Web::Session::Store::Redis::reused_connections{k} = $r
+          if ( $args{reuse} );
+        @new = ();
+        return (
+            bless( { cache => $r }, 'Web::Session::Store::Redis' ),
+            {
+                data        => { _session_id => 'id1' },
+                args        => {%args},
+                serialize   => \&Web::Session::Serialize::JSON::serializeLatin1,
+                unserialize =>
+                  \&Web::Session::Serialize::JSON::unserializeLatin1,
+            },
+            $r
+        );
+    };
+    my $another = '{"_session_id":"id2","x":"\"_session_id\":\"id1\""}';
+    ( $store, $s ) = $read->( $another, reuse => 'k' );
+    $store->materialize($s);
+    is( $s->{serialized}, $ID1, 'Another session: read again' );
+    is( scalar(@new), 1, 'Another session: new connection' );
+    is( $Web::Session::Store::Redis::reused_connections{k},
+        $new[0], 'Another session: connection replaced' );
+    foreach ( [ 'Another session', $another ], [ 'No ID', '{"uid":"dwho"}' ],
+        [ 'Not a session', 'OK' ] )
+    {
+        my ( $msg, $raw ) = @$_;
+        ( $store, $s ) = $read->($raw);
+        ok( !eval { $store->materialize($s); 1 }, "$msg, not reused: dies" );
+        like( $@, qr/^Redis returned another session/, "$msg: error" );
+        ok( !defined $s->{serialized}, "$msg: nothing returned" );
+    }
+    ( $store, $s ) = $read->('{ "uid" : "dwho", "_session_id" : "id1" }');
+    ok( eval { $store->materialize($s); 1 }, 'Other JSON layout: accepted' );
+
+    ( $store, $s, $r ) = $read->( $another, reuse => 'k' );
+    $s->{ Web::Session::Store::Redis::READ() } = $ID1;
+    $s->{serialized} = '{"_session_id":"id1","uid":"dwho"}';
+    ok( !eval { $store->update($s); 1 }, 'Update, another session: dies' );
+    like( $@, qr/^Redis returned another session/,
+        'Update, another session: error' );
+    is_deeply( [ map { $_->[0] } @{ $r->{calls} } ],
+        ['eval'], 'Update, another session: not merged nor written' );
+    ok( !exists $Web::Session::Store::Redis::reused_connections{k},
+        'Update, another session: connection forgotten' );
 
     # The connection of another store is not forgotten
     ( $store, $s, $r ) = $broken->( 'Not connected to any server', reuse => 'k' );

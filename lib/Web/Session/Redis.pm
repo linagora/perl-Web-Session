@@ -925,7 +925,11 @@ update is not tried again: its error is raised, as it may have been done;
 until the reply is read. If the command is interrupted before (alarm of
 Lemonldap::NG, exception raised by a signal handler), or if it can't be known
 whether the reply was read, the connection is closed and the next tie opens a
-new one: the late reply would be taken for the one of the next command.
+new one: the late reply would be taken for the one of the next command;
+
+=item * the C<_session_id> of the session read must be the ID requested,
+otherwise the connection is forgotten and the session is read again on a new
+one. This is also checked without C<reuse>, but the tie then fails.
 
 =back
 

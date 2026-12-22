@@ -7,7 +7,8 @@ Unreleased
       pending. Each later command of the process then got the reply of the
       previous one: users got the session of someone else, and updates could
       be written into it. A connection is now refused to any other command
-      until the reply is read, and closed when in doubt. Without reuse
+      until the reply is read, and closed when in doubt, and the ID of the
+      session read is compared to the one requested. Without reuse
       (default), sessions were not affected (see "PERSISTENT CONNECTION" in
       Web::Session::Redis)
 
