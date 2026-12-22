@@ -961,7 +961,7 @@ sub _getRedis {
     my $db  = $args->{database};
     if (    $key
         and $reused_connections{$key}
-        and $reused_connections{$key}->broken )
+        and !$reused_connections{$key}->idle )
     {
         delete $reused_connections{$key};
         delete $selected{$key};
@@ -1004,12 +1004,15 @@ sub _getRedis {
     return $redisObj;
 }
 
-# Client of a reused connection. The caller may interrupt a command: the
+# Client of a reused connection. Nothing in the Redis protocol links a reply
+# to its command, except their order. The caller may interrupt a command: the
 # alarm of Lemonldap::NG dies while Redis.pm waits for a reply. This reply
 # would then be read as the one of the next command, that is the session of
-# someone else, and so on for each later command. The error can't be
-# recognized by its text and may be hidden by an eval, so the connection is
-# marked broken during each command, until its reply is read
+# someone else, and so on for each later command. So:
+#  - once a command is sent, the connection is refused to any other one until
+#    the reply is read. Only commands with a callback can be queued, then
+#    wait_all_responses() must be called;
+#  - the connection is closed unless the reply was surely read.
 package    # Not indexed by CPAN
   Web::Session::Store::Redis::Connection;
 
@@ -1017,27 +1020,44 @@ our $AUTOLOAD;
 
 sub new {
     my ( $class, $client ) = @_;
-    return bless { client => $client, broken => 0 }, $class;
+    return bless { client => $client, busy => 0, queued => 0 }, $class;
 }
 
-sub broken { return $_[0]->{broken} }
+# True if no reply is expected: the connection can be given to a new user
+sub idle {
+    my ($self) = @_;
+    return ( $self->{client} and !$self->{busy} and !$self->{queued} );
+}
+
+# Dropping the client closes its socket
+sub _close {
+    my ($self) = @_;
+    delete $self->{client};
+    return;
+}
 
 sub DESTROY { }
 
 sub AUTOLOAD {
     my $self = shift;
     my ($cmd) = ( $AUTOLOAD =~ /([^:]+)\z/ );
-    die "Not connected to any server (interrupted command)\n"
-      if ( $self->{broken} );
+    my $queue = ( @_ and ref( $_[-1] ) eq 'CODE' );
+    my $wait  = ( $cmd eq 'wait_all_responses' );
+
+    # The client isn't dropped if it is busy: this may be a signal handler
+    # called during a command
+    die "Not connected to any server (reply pending)\n" if ( $self->{busy} );
+    $self->_close if ( $self->{queued} and !$queue and !$wait );
+    my $client = $self->{client}
+      or die "Not connected to any server (connection closed)\n";
+
     my $list = wantarray;
     my @res;
-    $self->{broken} = 1;
+    $self->{busy} = 1;
+    $self->{queued}++ if ($queue);
     unless (
         eval {
-            @res =
-                $list
-              ? $self->{client}->$cmd(@_)
-              : scalar( $self->{client}->$cmd(@_) );
+            @res = $list ? $client->$cmd(@_) : scalar( $client->$cmd(@_) );
             1;
         }
       )
@@ -1046,13 +1066,17 @@ sub AUTOLOAD {
 
         # An error returned by the server is a complete reply, except in
         # EXEC: Redis.pm stops at the first error of the list
-        $self->{broken} = 0
-          if (  $err =~ /^\[\w+\] /
-            and lc($cmd) ne 'exec'
-            and $err !~ $Web::Session::Store::Redis::CONNECTION_ERROR );
+        $self->_close
+          if ( $queue
+            or $wait
+            or lc($cmd) eq 'exec'
+            or $err !~ /^\[\Q$cmd\E\] /i
+            or $err =~ $Web::Session::Store::Redis::CONNECTION_ERROR );
+        $self->{busy} = 0;
         die $err;
     }
-    $self->{broken} = 0;
+    $self->{queued} = 0 if ($wait);
+    $self->{busy}   = 0;
     return $list ? @res : $res[0];
 }
 

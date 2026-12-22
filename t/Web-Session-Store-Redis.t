@@ -928,6 +928,72 @@ foreach my $bad ( [], ['OK'], [ ( [ 1, undef ] ) x 3, 'QUEUED' ], 'OK' ) {
     }
 }
 
+# A reused connection is refused until the reply is read, closed when in doubt
+{
+    package FakeReply;
+    our ( $open, $code ) = (0);
+    sub new { $open++; bless {}, shift }
+    sub DESTROY { $open-- }
+    sub select { 1 }
+    sub get { $code->(@_) }
+    sub exec { $code->(@_) }
+    sub sadd { 1 }
+    sub wait_all_responses { $code ? $code->(@_) : 1 }
+}
+{
+    no warnings 'once';
+    local $Web::Session::Store::Redis::redis = 'FakeReply';
+    local %Web::Session::Store::Redis::reused_connections;
+    local $FakeReply::code;
+    my $get = sub { Web::Session::Store::Redis->_getRedis( { reuse => 'r' } ) };
+    my $fails = sub {
+        my ( $msg, $cmd, $err, $kept ) = @_;
+        my $c = $get->();
+        $FakeReply::code = sub { die $err };
+        ok( !eval { $c->$cmd('a'); 1 }, "$msg: raised" );
+        is( $@, $err, "$msg: same error" );
+        is( $FakeReply::open, $kept, "$msg: " . ( $kept ? 'kept' : 'closed' ) );
+        ( $kept ? \&is : \&isnt )->( $get->(), $c, "$msg: next user" );
+    };
+    $fails->( 'Server error', 'get', "[get] WRONGTYPE Operation, \n", 1 );
+    $fails->( 'Interrupted',  'get', "TIMEOUT\n",                      0 );
+    $fails->( 'Unknown error', 'get', "unknown answer type: x\n",      0 );
+    $fails->( 'Error of another command', 'get', "[set] ERR x, \n",    0 );
+    $fails->( 'Lost connection', 'get', "[get] Not connected to any server\n",
+        0 );
+    $fails->( 'Error in EXEC', 'exec', "[exec] WRONGTYPE x, \n", 0 );
+    $fails->( 'Interrupted wait', 'wait_all_responses', "TIMEOUT\n", 0 );
+
+    # Used during a command (signal handler): refused, the command goes on
+    my $c = $get->();
+    my ( $err, $other );
+    $FakeReply::code = sub {
+        eval { $c->get('b') };
+        $err   = $@;
+        $other = $get->();
+        return 'reply of a';
+    };
+    is( $c->get('a'), 'reply of a', 'Used during a command: right reply' );
+    like( $err, qr/^Not connected.*reply pending/,
+        'Used during a command: refused' );
+    isnt( $other, $c, 'Tie during a command: other connection' );
+
+    # Queued commands
+    $c = $get->();
+    undef $FakeReply::code;
+    $c->sadd( 'x', 1, sub { } ) for 1 .. 2;
+    ok( !$c->idle, 'Queued: replies expected' );
+    $c->wait_all_responses;
+    is( $get->(), $c, 'Queued, replies read: reused' );
+    $c->sadd( 'x', 1, sub { } );
+    isnt( $get->(), $c, 'Queued, replies not read: not reused' );
+    my $called = 0;
+    $FakeReply::code = sub { $called++ };
+    ok( !eval { $c->get('a'); 1 }, 'Queued, then waiting command: refused' );
+    is( $called, 0, 'Queued, then waiting command: not sent' );
+    ok( !eval { $c->wait_all_responses; 1 }, 'Closed: stays closed' );
+}
+
 # HEXPIRE support is checked once per server
 {
 
